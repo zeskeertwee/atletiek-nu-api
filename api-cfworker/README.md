@@ -92,6 +92,10 @@ which is not behind Cloudflare Turnstile, and it is the one that will keep gaini
   source of truth for completeness.
 * Each page is its own cache entry — the full URL is the key — so a sweep of 7 pages costs 7 origin
   requests on a cold cache, and `If-None-Match` works per page like everywhere else.
+* Text fields (`name`, `category`, `club_name`, `team_name`, `events`) are HTML-decoded, so an
+  apostrophe arrives as `Bibi van 't Veld` and not as `Bibi van &#039;t Veld`. The origin serves
+  these lists escaped inside a `<script>` element; decoding happens in the parser, for both this
+  route and the `/v1` alias.
 
 `GET /v1/competitions/registrations/[id]` — mobile family, **legacy alias**
 ---
@@ -154,6 +158,8 @@ The whole field of one event — one row per participant in **one** discipline, 
       "position": 1,
       "participant_id": 1762647,
       "athlete_id": null,
+      "section": "U20/U18 Vrouwen",
+      "section_id": 351707,
       "raw_result": "12.11",
       "value": 12.11,
       "unit": "s",
@@ -189,7 +195,11 @@ discipline instead of one per participant.
   `deelnemer_id` used by `/mobile/competitions/{id}/registrations` and
   `/mobile/athletes/by-participant/{deelnemer_id}`), `athlete_id` — **always `null`**: this page
   carries no global athlete id at all, so the join is one
-  `/mobile/athletes/by-participant/{participant_id}` hop rather than a fabricated `0`. `raw_result` is
+  `/mobile/athletes/by-participant/{participant_id}` hop rather than a fabricated `0`. `section` and
+  `section_id` name the block a row belongs to (gender × age category, e.g. `U20/U18 Vrouwen` /
+  `351707`); **places restart at 1 in every section**, so group by `section_id` before ranking
+  anything — a payload for one discipline usually holds two sections (here 21 women's rows and 22
+  men's). `raw_result` is
   the mark exactly as printed (`12.11`, `2:15.98`, `DNS`, `NM`); `value` is that mark as a number in
   `unit` (`s` or `m`, `null` when unknown, e.g. `2:15.98` → `135.98` s); a sentinel (`-2`, `-3`,
   `9999996…`) or a status row never leaks through as a number — `value` is `null` and `status` says

@@ -7,8 +7,9 @@
 //!
 //! Without `onderdeel_id` the origin renders every result table of the competition
 //! (457 rows for event 39688); with `&onderdeel_id=<global discipline id>` it narrows
-//! down to one discipline (43 rows for 39688 + 12 = 100 m, in two sections: women and
-//! men). The id is global — 12 is 100 m and 49 pole vault in every competition seen —
+//! down to one discipline (43 rows for 39688 + 12 = 100 m, in two sections: women,
+//! `data-chip="rl351707"`, and men, `data-chip="rl351708"`). The id is global — 12 is
+//! 100 m and 49 pole vault in every competition seen —
 //! and it is also spelled out in the list class:
 //! `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`. `language`,
 //! `version` and `improvePerformance` are byte-identical no-ops on this action.
@@ -22,11 +23,25 @@
 //! Markup, top to bottom:
 //!
 //! ```text
-//! div.page-content.page-event-startlist        [data-event_id]
-//!   div.startlist-sectie                       [data-chip] + div.startgroep-kop > span (header)
-//!     div.startlist-athlete-list_<e>_<s>_<o>              (the discipline id lives here)
-//!       ul > li[data-deelnemer]                           (li.list-header is the header row)
+//! div.page-content.page-event-startlist        [data-event_id]           -> event_id
+//!   div.startlist-sectie                       [data-chip="rl<s>"]       -> section_id = s
+//!     div.startgroep-kop > span                (header text)             -> section (+ discipline)
+//!     div.startlist-athlete-list_<e>_<s>_<o>   (the ids live here)       -> <s> as the fallback
+//!       ul > li[data-deelnemer]                (li.list-header is the header row)
 //! ```
+//!
+//! The section is an output of its own, next to the discipline. A section is one block of
+//! gender × age category, and every section numbers its own places from 1, so a payload
+//! that mixes sections (a filter on a discipline does exactly that: 39688 + 12 is 21
+//! women's rows and 22 men's rows, both starting at place 1) cannot be grouped without
+//! it. `section_id` is the origin's id of that block (`351707`, `351708` in that fixture)
+//! and `section` is its header wording. Note that the header is *not* the discipline: on
+//! a filtered page it names the section alone (`"U20/U18 Vrouwen"`), so the discipline
+//! then has to come from the list class or `DISCIPLINES`, while on an unfiltered page it
+//! repeats the discipline behind a separator (`"U20/U18 Vrouwen · 100 metres"`), and only
+//! the part behind the last separator is the discipline. The section keeps the header
+//! line whole; stripping the discipline out of it is what `discipline_from_header` does
+//! for the `discipline` output.
 //!
 //! A row holds `div.position` (empty for every row that did not finish), `div.result`
 //! (the mark as its *leading text node*, followed by `div.item-footer` = wind and
@@ -79,6 +94,10 @@ const ATTR_EVENT_ID: &str = "data-event_id";
 /// only names the section, so the discipline then comes from `DISCIPLINES`.
 const CLASS_SECTION: &str = "startlist-sectie";
 const SELECTOR_SECTION_TITLE: &str = "div.startgroep-kop > span";
+/// The section's own id on the origin (`data-chip="rl351707"` is section `351707`).
+const ATTR_SECTION_CHIP: &str = "data-chip";
+/// The results sheets prefix a chip with `rl`; other page families use other prefixes.
+const SECTION_CHIP_PREFIX: &str = "rl";
 
 /// The list a row sits in; its class carries `<event_id>_<section_id>_<onderdeel_id>`.
 const CLASS_LIST: &str = "startlist-athlete-list";
@@ -122,6 +141,9 @@ pub struct EventResultsMobile {
     /// round-trips through [`onderdeel_id_for_discipline`].
     pub discipline: Option<String>,
     /// The rows in document order: section by section, list by list, top to bottom.
+    /// Every row names the section it came from in [`EventResultRow::section`] and
+    /// [`EventResultRow::section_id`], because places restart at 1 in every section of a
+    /// payload that mixes them.
     pub rows: Vec<EventResultRow>,
 }
 
@@ -138,6 +160,23 @@ pub struct EventResultRow {
     /// does not carry it, and a fabricated `0` would be a wrong id. Resolve it per
     /// participant with [`crate::get_athlete_by_participant`].
     pub athlete_id: Option<u32>,
+    /// The section (gender × age category) the row belongs to, as its own header prints
+    /// it: `"U20/U18 Vrouwen"`, `"U20/U18 Mannen"`. Every section numbers its places from
+    /// 1, so this is the key that groups the rows of a payload that mixes sections.
+    /// `None` for a row that sits in no `div.startlist-sectie` at all.
+    ///
+    /// A section is not a discipline. On a filtered page the header names the section
+    /// alone (`"U20/U18 Vrouwen"`); on an unfiltered page it repeats the discipline behind
+    /// a separator (`"U20/U18 Vrouwen · 100 metres"`), and only the part behind the last
+    /// separator is the discipline. This field keeps the header line whole.
+    pub section: Option<String>,
+    /// The origin's id of that same section, from
+    /// `div.startlist-sectie[data-chip="rl351707"]` → `351707` (the `rl` prefix is
+    /// stripped, the rest has to be a number). When a section element carries no
+    /// `data-chip`, the second capture group of the enclosing list class
+    /// (`startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`) stands in.
+    /// `None` when neither is there — a bare row, or a list in no section.
+    pub section_id: Option<u32>,
     /// The mark exactly as the page printed it (`"12.11"`, `"2:15.98"`, `"1.75"`,
     /// `"12.11h"`, `"DNS"`, `"NM"`), or `None` when the cell is empty.
     pub raw_result: Option<String>,
@@ -278,6 +317,10 @@ pub fn onderdeel_id_for_discipline(name: &str) -> Option<u32> {
 /// list, so a page that ignores the filter is refused instead of being returned as if it
 /// were one discipline. A bare row (no page wrapper, no list) is accepted, which is what
 /// the row fixtures are; it then takes its unit from `onderdeel_id`.
+///
+/// Every row keeps the section it came from ([`EventResultRow::section`] and
+/// [`EventResultRow::section_id`]), because a payload may hold several sections and each
+/// of them numbers its places from 1.
 pub fn parse(
     html: Html,
     event_id: u32,
@@ -314,12 +357,13 @@ pub fn parse(
 
         if let Some(label) = context
             .label
+            .clone()
             .or_else(|| discipline_id.and_then(label_for_onderdeel_id))
         {
             labels.insert(label);
         }
 
-        rows.push(parse_row(row, &markup, discipline_id)?);
+        rows.push(parse_row(row, &markup, &context, discipline_id)?);
     }
 
     if rows.is_empty() && page.is_none() {
@@ -345,10 +389,13 @@ pub fn parse(
     })
 }
 
-/// The label and discipline id that the wrappers around one row provide.
+/// What the wrappers around one row provide: the list names the discipline id, the
+/// section names the section (and, on an unfiltered page, the discipline as well).
 struct RowContext {
     onderdeel_id: Option<u32>,
     label: Option<String>,
+    section: Option<String>,
+    section_id: Option<u32>,
 }
 
 /// Walks up from a row: the innermost `div.startlist-athlete-list` names the discipline
@@ -356,7 +403,12 @@ struct RowContext {
 /// page — the discipline.
 fn row_context(row: ElementRef<'_>, markup: &Markup) -> RowContext {
     let mut onderdeel_id = None;
+    // The list class spells the section out as its second capture group; it is only a
+    // fallback for a section element that carries no `data-chip`.
+    let mut section_id_from_list = None;
     let mut label = None;
+    let mut section = None;
+    let mut section_id = None;
     let mut seen_list = false;
     let mut seen_section = false;
 
@@ -367,24 +419,44 @@ fn row_context(row: ElementRef<'_>, markup: &Markup) -> RowContext {
 
         if !seen_list && element.classes().any(|class| class == CLASS_LIST) {
             seen_list = true;
-            onderdeel_id = element
+            let captures = element
                 .attr("class")
-                .and_then(|classes| markup.list_class.captures(classes))
+                .and_then(|classes| markup.list_class.captures(classes));
+
+            onderdeel_id = captures
+                .as_ref()
                 .and_then(|captures| captures.get(3))
+                .and_then(|id| id.as_str().parse::<u32>().ok());
+            section_id_from_list = captures
+                .as_ref()
+                .and_then(|captures| captures.get(2))
                 .and_then(|id| id.as_str().parse::<u32>().ok());
         }
 
         if !seen_section && element.classes().any(|class| class == CLASS_SECTION) {
             seen_section = true;
-            label = ElementRef::wrap(ancestor).and_then(|section| {
-                let header = section
+
+            if let Some(section_element) = ElementRef::wrap(ancestor) {
+                // The header is read whole and normalised here, before the discipline is
+                // split off: the section output is the header line, the discipline output
+                // is only its tail.
+                let header = section_element
                     .select(&markup.section_title)
                     .next()
                     .map(|title| normalize_whitespace(&title.text().collect::<String>()))
                     .unwrap_or_default();
 
-                discipline_from_header(&header)
-            });
+                if !header.is_empty() {
+                    section = Some(header.clone());
+                }
+
+                label = discipline_from_header(&header);
+                section_id = section_element
+                    .value()
+                    .attr(ATTR_SECTION_CHIP)
+                    .and_then(section_id_from_chip)
+                    .or(section_id_from_list);
+            }
         }
 
         if seen_list && seen_section {
@@ -395,15 +467,32 @@ fn row_context(row: ElementRef<'_>, markup: &Markup) -> RowContext {
     RowContext {
         onderdeel_id,
         label,
+        section,
+        section_id,
     }
+}
+
+/// The section id in a `data-chip` attribute: `"rl351707"` is `351707`. A chip without
+/// the `rl` prefix is accepted as well; anything that is not a number is `None`, and then
+/// the list class provides the id.
+fn section_id_from_chip(chip: &str) -> Option<u32> {
+    let chip = chip.trim();
+    let digits = chip.strip_prefix(SECTION_CHIP_PREFIX).unwrap_or(chip);
+
+    digits.parse::<u32>().ok()
 }
 
 /// Reads one row. Rows without a usable participant id are an error, because that id is
 /// the reason this route exists; every other cell degrades to `None` instead of failing
 /// the whole event over one odd cell.
+///
+/// `context` is the row's surroundings — its section, and the list it sits in;
+/// `discipline_id` is already resolved (the row's own list first, the request second) and
+/// only decides the unit.
 fn parse_row(
     row: ElementRef<'_>,
     markup: &Markup,
+    context: &RowContext,
     discipline_id: Option<u32>,
 ) -> anyhow::Result<EventResultRow> {
     let participant_id = row
@@ -475,6 +564,8 @@ fn parse_row(
         position,
         participant_id,
         athlete_id: None,
+        section: context.section.clone(),
+        section_id: context.section_id,
         raw_result,
         value: classified.value,
         unit: unit.map(str::to_string),
@@ -770,6 +861,132 @@ mod tests {
         // The header of a filtered page only names the section, so the label comes from
         // the discipline table.
         assert_eq!(results.discipline.as_deref(), Some("100 metres"));
+    }
+
+    #[test]
+    fn every_row_names_the_section_it_belongs_to() {
+        let results = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
+
+        // The fixture's two sections: `div.startlist-sectie[data-chip='rl351707']` with
+        // `U20/U18 Vrouwen` (21 rows) and `[data-chip='rl351708']` with `U20/U18 Mannen`
+        // (22 rows), each wrapping one `startlist-athlete-list_39688_<section>_12`.
+        assert!(
+            results.rows.iter().all(|row| row.section_id.is_some()),
+            "a filtered payload mixes sections, so every row has to name one"
+        );
+        assert!(
+            results.rows.iter().all(|row| row.section.is_some()),
+            "every row sits in a section whose header prints a name"
+        );
+
+        // Group the rows by section in document order: the payload has to fall apart into
+        // contiguous runs, not into interleaved rows.
+        let mut runs: Vec<(Option<u32>, Vec<&EventResultRow>)> = Vec::new();
+        for row in &results.rows {
+            match runs.last_mut() {
+                Some((section_id, rows)) if *section_id == row.section_id => rows.push(row),
+                _ => runs.push((row.section_id, vec![row])),
+            }
+        }
+
+        assert_eq!(runs.len(), 2, "the fixture holds exactly two sections");
+        assert_ne!(
+            runs[0].0, runs[1].0,
+            "the women's and the men's section have their own ids"
+        );
+        // The ids and the header wording the origin prints for this fixture. A markup
+        // change shows up here instead of silently turning every section into `None`.
+        assert_eq!(runs[0].0, Some(351707));
+        assert_eq!(runs[1].0, Some(351708));
+        assert_eq!(runs[0].1.len(), 21, "the women's section");
+        assert_eq!(runs[1].1.len(), 22, "the men's section");
+        assert_eq!(runs[0].1[0].section.as_deref(), Some("U20/U18 Vrouwen"));
+        assert_eq!(runs[1].1[0].section.as_deref(), Some("U20/U18 Mannen"));
+        // Every row of a run carries the run's section, not just its first row.
+        for (section_id, rows) in &runs {
+            assert!(rows.iter().all(|row| row.section_id == *section_id));
+        }
+
+        // Places restart at 1 in every section, which is exactly why the section has to
+        // travel with the row: on its own, `position: Some(1)` occurs twice in this sheet.
+        for (_, rows) in &runs {
+            let places: Vec<Option<u16>> = rows.iter().map(|row| row.position).collect();
+            assert_eq!(places.first(), Some(&Some(1)), "places restart at 1");
+
+            let numbered: Vec<u16> = places.iter().flatten().copied().collect();
+            assert_eq!(numbered, (1..=numbered.len() as u16).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn a_row_outside_a_section_has_no_section() {
+        // The bare row fixtures are single `<li>`s: no page wrapper, no list, no section.
+        for fixture in [
+            FIXTURE_ROW_DNS,
+            FIXTURE_ROW_NM,
+            FIXTURE_ROW_NO_MARK,
+            FIXTURE_ROW_LONG_JUMP,
+        ] {
+            let row = single_row(fixture, None);
+            assert_eq!(row.section, None, "a bare row sits in no section");
+            assert_eq!(row.section_id, None, "a bare row has no section id");
+        }
+
+        // A row in a list that sits in no section is the same: the list names event,
+        // section and discipline, but nothing encloses it as a section.
+        let html = format!(
+            "<div class=\"list startlist-athlete-list startlist-athlete-list_39688_351707_12\">\
+             <ul>{}</ul></div>",
+            FIXTURE_ROW_DNS
+        );
+        let results = parse_fixture(&html, 39688, Some(12)).unwrap();
+
+        assert_eq!(results.rows.len(), 1);
+        assert_eq!(results.rows[0].section, None);
+        assert_eq!(results.rows[0].section_id, None);
+    }
+
+    #[test]
+    fn reads_the_section_name_whole_and_its_id_from_the_chip_or_the_list() {
+        // An unfiltered page: the header repeats the section *and* the discipline, and a
+        // section without `data-chip` takes its id from the list class.
+        let html = format!(
+            "<div class='startlist-sectie'>\
+             <div class='startgroep-kop display-flex'><span>U20/U18 Vrouwen · 100 metres</span></div>\
+             <div class=\"list no-margin startlist-athlete-list startlist-athlete-list_39688_351707_12\">\
+             <ul>{}</ul></div></div>",
+            FIXTURE_ROW_DNS
+        );
+        let results = parse_fixture(&html, 39688, Some(12)).unwrap();
+
+        assert_eq!(results.rows.len(), 1);
+        // The section output is the header line, discipline included.
+        assert_eq!(
+            results.rows[0].section.as_deref(),
+            Some("U20/U18 Vrouwen · 100 metres")
+        );
+        assert_eq!(results.rows[0].section_id, Some(351707));
+        // ... while the discipline output is only the part behind the last separator.
+        assert_eq!(results.discipline.as_deref(), Some("100 metres"));
+
+        // The chip wins over the list class when the two disagree.
+        let html = format!(
+            "<div class='startlist-sectie' data-chip='rl351707'>\
+             <div class='startgroep-kop'><span>U20/U18 Vrouwen</span></div>\
+             <div class=\"list startlist-athlete-list startlist-athlete-list_39688_351999_12\">\
+             <ul>{}</ul></div></div>",
+            FIXTURE_ROW_DNS
+        );
+        let results = parse_fixture(&html, 39688, Some(12)).unwrap();
+
+        assert_eq!(results.rows[0].section_id, Some(351707));
+        assert_eq!(results.rows[0].section.as_deref(), Some("U20/U18 Vrouwen"));
+
+        // The chip parser: the `rl` prefix is dropped, and anything else is no id.
+        assert_eq!(section_id_from_chip("rl351707"), Some(351707));
+        assert_eq!(section_id_from_chip(" 351707 "), Some(351707));
+        assert_eq!(section_id_from_chip("rl"), None);
+        assert_eq!(section_id_from_chip(""), None);
     }
 
     #[test]

@@ -134,6 +134,7 @@ One field of one event, with both ids on every row.
   "rows": [
     {
       "position": 1, "participant_id": 1762647, "athlete_id": null,
+      "section": "U20/U18 Vrouwen", "section_id": 351707,
       "raw_result": "12.11", "value": 12.11, "unit": "s", "wind_speed": -0.3,
       "status": "finished", "points": 850, "is_hand_measured": false, "is_indoor": false
     }
@@ -144,6 +145,10 @@ One field of one event, with both ids on every row.
 `status` is one of `finished|dnf|dns|dq|no_mark`; a row without a numeric mark has `value: null`
 (the crate never leaks the `-2`/`-3`/`9999996..8` sentinels). `athlete_id` is `null` here because the
 page does not carry it — join with `/mobile/athletes/by-participant/<participant_id>`.
+
+`section`/`section_id` name the block a row belongs to (gender × age category). **Places restart at 1
+per section**, so one discipline with two sections (the 100 m has a women's block and a men's block)
+yields two rows with `position: 1`; group by `section_id` before ranking.
 
 ---
 
@@ -186,6 +191,8 @@ than picking one.
   placeholder mark (`0:h,0`, `h`, `DNS`); the raw cell text is kept in `display_performance` and one
   unreadable mark no longer fails the whole profile.
 - `competitions/results/<participant>` rows carry `event_id` next to `event_url`.
+- Registration text (`name`, `category`, `club_name`, `team_name`, `events`) is HTML-decoded, so an
+  apostrophe arrives as `Bibi van 't Veld` instead of `Bibi van &#039;t Veld`.
 
 ---
 
