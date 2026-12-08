@@ -12,12 +12,16 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use urlencoding;
 
+pub use crate::models::athlete_by_participant::AthleteByParticipant;
 pub use crate::models::athlete_event_result::AthleteEventResults;
 use crate::models::athlete_list::AthleteList;
 pub use crate::models::athlete_profile_mobile::MobileAthleteProfile;
 pub use crate::models::competition_detail_mobile::MobileCompetitionDetail;
 pub use crate::models::competition_program_mobile::MobileCompetitionProgram;
 pub use crate::models::competitions_list_mobile::MobileCompetitionsList;
+pub use crate::models::event_results_mobile::{
+    EventResultRow, EventResultStatus, EventResultsMobile,
+};
 use crate::models::registrations_list::RegistrationsList;
 use crate::traits::CompetitionID;
 pub use chrono;
@@ -110,7 +114,13 @@ pub async fn search_athletes(q: &str) -> anyhow::Result<AthleteList> {
     models::athlete_list::parse(Html::parse_fragment(&body))
 }
 
-#[deprecated(note = "Please use get_competition_registrations_web instead")]
+/// Fetch the registration list for a competition using the mobile endpoint.
+///
+/// This is the load-bearing way to list the participants of a competition: `athleteapp.php`
+/// answers without a Cloudflare Turnstile challenge, while the web route
+/// (`get_competition_registrations_web`) is blocked for most clients. The web variant is a
+/// fallback, not the successor — the mobile list is the one the API serves under
+/// `/mobile/competitions/:id/registrations`.
 pub async fn get_competition_registrations<C: CompetitionID>(
     competition_id: &C,
 ) -> anyhow::Result<RegistrationsList> {
@@ -169,6 +179,24 @@ pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<Mobil
     models::athlete_profile_mobile::parse(Html::parse_fragment(&records_body), name)
 }
 
+/// Map a per-competition participant id (`deelnemer_id`) to the global athlete id.
+///
+/// A `deelnemer_id` identifies an athlete inside one competition only; the global
+/// id is the `ranglijst_score_koppel_id` that `get_athlete_profile_mobile` accepts.
+/// This uses the mobile endpoint that connects the two, which is not protected by
+/// Cloudflare Turnstile.
+///
+/// Fails when the page does not carry exactly one distinct athlete id, rather than
+/// guessing which one is meant.
+pub async fn get_athlete_by_participant(deelnemer_id: u32) -> anyhow::Result<AthleteByParticipant> {
+    let url = format!(
+        "https://www.athletics.app/athleteapp.php?page=athlete&do=getbydeelnemerid&deelnemer_id={}&language=en_GB&version=1.16",
+        deelnemer_id
+    );
+    let body = send_request(&url).await?;
+    models::athlete_by_participant::parse(Html::parse_fragment(&body), deelnemer_id)
+}
+
 /// Search for competitions using the mobile endpoint (bypasses Cloudflare Turnstile).
 ///
 /// Unlike `search_competitions_for_time_period` which uses `feeder.php` (blocked by
@@ -216,6 +244,40 @@ pub async fn get_competition_program_mobile(event_id: u32) -> anyhow::Result<Mob
     );
     let body = send_request(&url).await?;
     models::competition_program_mobile::parse(Html::parse_fragment(&body))
+}
+
+/// Fetch the results of one competition event, optionally narrowed to one discipline.
+///
+/// `athleteapp.php?page=event&do=results` renders the whole competition's result tables,
+/// which the web route (`/wedstrijd/uitslagenonderdeel/:id/:slug/`) cannot: that one is
+/// behind a Cloudflare Turnstile challenge. Adding `onderdeel_id` filters the page down to
+/// a single discipline; the id is global (`12` = 100 m, `49` = pole vault) and can be
+/// looked up with `models::event_results_mobile::onderdeel_id_for_discipline`.
+///
+/// The rows carry both ids the API needs: `participant_id` (`deelnemer_id`, the key
+/// `get_athlete_by_participant` accepts) per row, and `athlete_id`, which this page does
+/// not have at all — it stays `None` rather than being fabricated, so linking an athlete
+/// is one `get_athlete_by_participant` call per participant.
+///
+/// The mark cells are only filled in when the request carries a browser User-Agent;
+/// without one the origin serves the same shape with the marks stripped out. `send_request`
+/// always sends one, so a payload of nothing but `no_mark` rows means the competition
+/// really has no results yet.
+pub async fn get_event_results_mobile(
+    event_id: u32,
+    onderdeel_id: Option<u32>,
+) -> anyhow::Result<EventResultsMobile> {
+    let mut url = format!(
+        "https://www.athletics.app/athleteapp.php?page=event&do=results&event_id={}&language=en_GB&version=1.16",
+        event_id
+    );
+
+    if let Some(onderdeel_id) = onderdeel_id {
+        url.push_str(&format!("&onderdeel_id={}", onderdeel_id));
+    }
+
+    let body = send_request(&url).await?;
+    models::event_results_mobile::parse(Html::parse_fragment(&body), event_id, onderdeel_id)
 }
 
 pub async fn get_competitions_for_time_period(

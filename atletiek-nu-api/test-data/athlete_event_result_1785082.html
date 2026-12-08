@@ -1,0 +1,60 @@
+<!--
+    Athlete event-results page (`/atleet/main/{participant_id}/`), used by the unit tests in
+    src/models/athlete_event_result.rs.
+
+    NOTE: this file is a RECONSTRUCTION of the desktop results page, not a verbatim capture: the
+    live web family answers with a Cloudflare Turnstile interstitial (403, 12 557 bytes) from the
+    development sandbox. What is faithful is the markup shape the parser targets:
+
+        div.pageTitle                                  athlete name
+        div#menubottom > a.hidden-xs                   competition breadcrumb (wedstrijd/main/{id}/)
+        table#uitslagentabel > tbody > tr              one row per series/heat result
+          td 1: <a href=".../wedstrijd/uitslagenonderdeel/{event_id}/{slug}/">{event}</a>
+          td 2: <span class="sortData" data="{numeric result}">…</span>
+                <span class="tipped">… wind …</span>
+          td n: the position as plain text
+
+    The event links are the point of the test: they carry the numeric event id that
+    `EventResult.event_id` exposes, next to the raw href in `event_url`.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Atletiek.nu - atleet</title>
+</head>
+<body>
+    <div class="pageTitle">Atleet 1785082</div>
+
+    <div id="menubottom">
+        <a class="hidden-xs" href="https://www.athletics.app/wedstrijd/main/39688/">Zomerwedstrijd Utrecht</a>
+    </div>
+
+    <table id="uitslagentabel">
+        <thead>
+            <tr>
+                <th>Onderdeel</th>
+                <th>Prestatie</th>
+                <th>Plaats</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><a href="https://www.athletics.app/wedstrijd/uitslagenonderdeel/12345/100m/">100m</a></td>
+                <td><span class="sortData" data="11.23">11,23</span><span class="tipped"><span class="visible-xs-inline">+1.2m/s</span></span></td>
+                <td>3</td>
+            </tr>
+            <tr>
+                <td><a href="https://www.athletics.app/wedstrijd/uitslagenonderdeel/12345/100m/">100m</a></td>
+                <td><span class="sortData" data="11.51">11,51</span><span class="tipped"><span class="visible-xs-inline">+0.3m/s</span></span></td>
+                <td>5</td>
+            </tr>
+            <tr>
+                <td><a href="https://www.athletics.app/wedstrijd/uitslagenonderdeel/12346/200m/">200m</a></td>
+                <td><span class="sortData" data="23.04">23,04</span><span class="tipped"><span class="visible-xs-inline">-0.8m/s</span></span></td>
+                <td>2</td>
+            </tr>
+        </tbody>
+    </table>
+</body>
+</html>

@@ -29,7 +29,14 @@ pub struct AthleteProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersonalBestItem {
     pub event: String,
-    pub performance: f32,
+    /// The numeric performance: seconds for running events, metres for field events.
+    ///
+    /// `None` when athletics.app served a mark that is not a performance: a placeholder such as
+    /// `h` (a hand-measured marker without a value, which is why the page reports the padding
+    /// artefact `0:h,0`) or an empty cell. A single unreadable mark must not fail the whole
+    /// profile, so such a row is kept with `"performance": null` and its raw text in
+    /// `display_performance`; clients can filter on `performance == null`.
+    pub performance: Option<f32>,
     pub wind_speed: Option<f32>,
     pub display_performance: String,
     pub hand_measured: bool,
@@ -95,7 +102,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteProfile> {
         let mut cells = row.select(&td_selector);
         let mut item = PersonalBestItem {
             event: String::new(),
-            performance: 0.0,
+            performance: None,
             wind_speed: None,
             display_performance: String::new(),
             hand_measured: false,
@@ -143,30 +150,27 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteProfile> {
         {
             let element = cells.next()
                 .ok_or_else(|| anyhow::anyhow!("missing performance cell in PB row"))?;
-            let performance_text = element.text().next()
-                .ok_or_else(|| anyhow::anyhow!("empty performance cell text"))?
+            let performance_text = element.text()
+                .next()
+                .unwrap_or_default()
                 .trim();
             item.display_performance = performance_text.to_string();
 
-            // prepend 0: for a little bit of regex hacking so the first group always captures
-            // even if there is no : in the text (e.g. when it's a distance)
-            let mut padded_performance_text = String::from("0:");
-            padded_performance_text.push_str(performance_text);
-            padded_performance_text.push_str(",0");
-            trace!("Got performance text {} -> {}", performance_text, padded_performance_text);
-            let captures = re_performance.captures_iter(&padded_performance_text).next()
-                .ok_or_else(|| anyhow::anyhow!("performance regex did not match: {}", padded_performance_text))?;
-
-            let minutes = captures[1].parse::<u32>()?;
-            let seconds = captures[2].parse::<u32>()?;
-            let milliseconds = captures[3].parse::<u32>()?;
-            let ms_accuracy = captures[3].len();
-
-            // contains 'h' if hand measured
-            item.hand_measured = !captures[4].is_empty();
-
-            item.performance = round_float_to_digits(minutes as f32 * 60.0 + seconds as f32 + milliseconds as f32 / f32::powi(10.0, ms_accuracy as _), 3);
-            trace!("Parsed to {:.2} hand measured {}", item.performance, item.hand_measured);
+            // A mark we cannot read (a placeholder such as `h`) only costs this row its numeric
+            // value: the entry is kept with `performance: None` and the raw text above, so one bad
+            // mark never fails the whole profile.
+            match parse_performance(&re_performance, performance_text) {
+                Some((performance, hand_measured)) => {
+                    item.performance = Some(performance);
+                    // the mark carries an 'h' suffix when it is hand measured
+                    item.hand_measured = hand_measured;
+                    trace!("Parsed performance {:?} to {:?} hand measured {}", performance_text, item.performance, item.hand_measured);
+                }
+                None => {
+                    item.performance = None;
+                    warn!("Unparseable performance mark {:?} for event {:?}, keeping it with a null performance", performance_text, item.event);
+                }
+            }
 
             if let Some(Some(span)) = element.select(&subtext_span_selector).next().map(|v| v.select(&span_selector).next()) {
                 let text = span.text().next().unwrap_or_default();
@@ -300,6 +304,44 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteProfile> {
     })
 }
 
+/// Parses one personal-best mark as athletics.app renders it, e.g. `12,34`, `1:02,34`, `6,05`
+/// (field event) or `12,3h` (hand measured).
+///
+/// Returns the value in seconds (or the plain number for field events) plus whether the mark is
+/// hand measured, and `None` when the mark is not a performance at all — the placeholder `h`,
+/// an empty cell, anything without a digit. That `None` is what keeps one malformed row from
+/// taking the whole profile down (issue: `... performance regex did not match: 0:h,0`).
+fn parse_performance(re_performance: &Regex, text: &str) -> Option<(f32, bool)> {
+    if !text.chars().any(|c| c.is_ascii_digit()) {
+        // nothing that could be a mark, don't let the padding below invent a 0.00
+        return None;
+    }
+
+    // prepend 0: for a little bit of regex hacking so the first group always captures
+    // even if there is no : in the text (e.g. when it's a distance)
+    let mut padded_performance_text = String::from("0:");
+    padded_performance_text.push_str(text);
+    padded_performance_text.push_str(",0");
+    trace!("Got performance text {} -> {}", text, padded_performance_text);
+
+    let captures = re_performance.captures_iter(&padded_performance_text).next()?;
+
+    let minutes = captures[1].parse::<u32>().ok()?;
+    let seconds = captures[2].parse::<u32>().ok()?;
+    let milliseconds = captures[3].parse::<u32>().ok()?;
+    let ms_accuracy = captures[3].len();
+
+    // contains 'h' if hand measured
+    let hand_measured = !captures[4].is_empty();
+
+    let performance = round_float_to_digits(
+        minutes as f32 * 60.0 + seconds as f32 + milliseconds as f32 / f32::powi(10.0, ms_accuracy as _),
+        3,
+    );
+
+    Some((performance, hand_measured))
+}
+
 fn parse_attribute(text: &str) -> Option<EventAttribute> {
     let re_attribute = Regex::new(REGEX_ATTRIBUTE).unwrap();
 
@@ -352,5 +394,151 @@ mod tests {
         assert_eq!(profile.graphs.len(), 1);
         assert_eq!(profile.graphs[0].event, "100 meter");
         assert_eq!(profile.graphs[0].event_id, 6);
+    }
+
+    /// The desktop profile of athlete 862577, whose personal-best table contains a mark the
+    /// parser cannot read. See the header of the fixture for how much of it is a reconstruction.
+    const PROFILE_862577_HTML: &str = include_str!("../../test-data/athlete_profile_862577.html");
+
+    /// Builds a profile page with the given personal-best rows in the real table shape
+    /// (`div#records > table#persoonlijkerecords > tbody > tr`).
+    fn profile_with_pb_rows(rows: &str) -> Html {
+        Html::parse_document(&format!(
+            r#"<html><body>
+                <div class="pageTitle">Test Atleet</div>
+                <div id="records">
+                    <table id="persoonlijkerecords"><tbody>{}</tbody></table>
+                </div>
+            </body></html>"#,
+            rows
+        ))
+    }
+
+    fn pb_row(event: &str, mark: &str, sort_data: &str) -> String {
+        format!(
+            r#"<tr>
+                <td>{}</td>
+                <td>{}</td>
+                <td><span class="sortData" data="{}">datum</span></td>
+            </tr>"#,
+            event, mark, sort_data
+        )
+    }
+
+    fn assert_performance(actual: Option<f32>, expected: f32) {
+        let actual = actual.expect("expected a numeric performance");
+        assert!(
+            (actual - expected).abs() < 0.001,
+            "expected {}, got {}",
+            expected,
+            actual
+        );
+    }
+
+    #[test]
+    fn athlete_profile_862577_parses_to_ok_with_personal_bests() {
+        // This profile used to fail as a whole with
+        // `Scraping error: performance regex did not match: 0:h,0`, because one placeholder mark
+        // aborted the document. It must parse, with every row kept.
+        let profile = parse(Html::parse_document(PROFILE_862577_HTML)).unwrap();
+
+        assert!(
+            !profile.personal_bests.is_empty(),
+            "expected personal bests, got an empty array"
+        );
+
+        // the placeholder from the report survives as a row with raw text and no number
+        let placeholder = profile.personal_bests.iter()
+            .find(|pb| pb.display_performance == "h")
+            .expect("expected the hand-measured placeholder row");
+        assert_eq!(placeholder.performance, None);
+        assert_eq!(placeholder.event, "800 meter");
+        assert_eq!(placeholder.date, NaiveDate::from_ymd_opt(2021, 9, 25).unwrap());
+        assert_eq!(placeholder.location, "Venlo");
+        assert_eq!(placeholder.country, "NLD");
+
+        // the readable marks are unaffected
+        let hundred = profile.personal_bests.iter()
+            .find(|pb| pb.event == "100 meter")
+            .expect("expected the 100 meter row");
+        assert_performance(hundred.performance, 11.42);
+        assert_eq!(hundred.display_performance, "11,42");
+        assert_eq!(hundred.wind_speed, Some(1.2));
+
+        let four_hundred = profile.personal_bests.iter()
+            .find(|pb| pb.event == "400 meter")
+            .expect("expected the 400 meter row");
+        assert_performance(four_hundred.performance, 62.34);
+
+        let shot_put = profile.personal_bests.iter()
+            .find(|pb| pb.event == "Shot put")
+            .expect("expected the shot put row");
+        assert_performance(shot_put.performance, 8.45);
+        assert_eq!(shot_put.attribute, Some(EventAttribute::Weight(4.0)));
+
+        let hand_measured = profile.personal_bests.iter()
+            .find(|pb| pb.event == "200 meter")
+            .expect("expected the 200 meter row");
+        assert_performance(hand_measured.performance, 26.4);
+        assert!(hand_measured.hand_measured);
+        assert!(hand_measured.not_important);
+    }
+
+    #[test]
+    fn placeholder_mark_0_h_0_is_null_not_an_error() {
+        // `h` is what athletics.app serves for a hand measurement without a value; the parser
+        // pads it to "0:h,0", which REGEX_PERFORMANCE cannot read. That must cost the row its
+        // number only, not the whole document.
+        let html = profile_with_pb_rows(&format!(
+            "{}{}",
+            pb_row("800 meter", "h", "20160609Venlo (NLD)"),
+            pb_row("100 meter", "11,42", "20210506Beuningen (NLD)"),
+        ));
+
+        let profile = parse(html).expect("one unreadable mark must not fail the profile");
+
+        assert_eq!(profile.personal_bests.len(), 2);
+
+        let placeholder = &profile.personal_bests[0];
+        assert_eq!(placeholder.performance, None);
+        assert_eq!(placeholder.display_performance, "h");
+        assert_eq!(placeholder.date, NaiveDate::from_ymd_opt(2016, 6, 9).unwrap());
+        assert_eq!(placeholder.location, "Venlo");
+        assert_eq!(placeholder.country, "NLD");
+
+        // and the row after it is still parsed normally
+        assert_performance(profile.personal_bests[1].performance, 11.42);
+    }
+
+    #[test]
+    fn empty_and_textual_marks_are_null_not_zero() {
+        // an empty cell and a textual mark used to be an error (or would have become 0.00);
+        // neither is a performance, so both become null
+        let html = profile_with_pb_rows(&format!(
+            "{}{}",
+            pb_row("800 meter", "", "20160609Venlo (NLD)"),
+            pb_row("1500 meter", "DNS", "20160609Venlo (NLD)"),
+        ));
+
+        let profile = parse(html).unwrap();
+
+        assert_eq!(profile.personal_bests.len(), 2);
+        assert_eq!(profile.personal_bests[0].performance, None);
+        assert_eq!(profile.personal_bests[0].display_performance, "");
+        assert_eq!(profile.personal_bests[1].performance, None);
+        assert_eq!(profile.personal_bests[1].display_performance, "DNS");
+    }
+
+    #[test]
+    fn performance_marks_with_and_without_minutes() {
+        // the shapes athletics.app actually serves, including the hand-measured 'h' suffix
+        let re = Regex::new(REGEX_PERFORMANCE).unwrap();
+
+        assert_eq!(parse_performance(&re, "12,34"), Some((12.34, false)));
+        assert_eq!(parse_performance(&re, "1:02,34"), Some((62.34, false)));
+        assert_eq!(parse_performance(&re, "6,05"), Some((6.05, false)));
+        assert_eq!(parse_performance(&re, "12,3h"), Some((12.3, true)));
+        assert_eq!(parse_performance(&re, "h"), None);
+        assert_eq!(parse_performance(&re, ""), None);
     }
 }

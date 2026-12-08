@@ -1,0 +1,22 @@
+<!--
+  Synthetic fixture: the real athlete page markup, trimmed down to the parts that
+  carry an athlete id, with one season option deliberately pointing at a different
+  athlete (866138) than the follow widget (870444). The parser must refuse to pick
+  one of the two distinct ids.
+-->
+<div class="navbar">
+    <div class="title">
+        Nikki  Verweij
+    </div>
+    <button class="button button-outline color-white isNotFollowing float-right" onclick="registerFollow( event, this, -1, 1, 'athlete', 870444 );">Follow</button>
+</div>
+
+<div class="page-content page-content-gray page-athlete">
+    <div class="block no-margin-bottom page-athlete-header">
+        <h3 class="no-margin-bottom no-margin-top">Nikki  Verweij</h3>
+    </div>
+    <select name="recordsSeasonSelector">
+        <option value="all-all&ranglijst_score_koppel_id=870444" data-option-class="item-link">All time</option>
+        <option value="2023-outdoor&ranglijst_score_koppel_id=866138" data-option-class="item-link">2023 - Outdoor</option>
+    </select>
+</div>

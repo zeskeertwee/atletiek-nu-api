@@ -5,6 +5,11 @@
 //! It returns competition metadata (name, date, location, description)
 //! and a categories table showing which age groups can participate
 //! with their available events and pricing.
+//!
+//! The federation badge (`i.atletiekunie`, tooltip "Dutch Federation recognized") is
+//! reported as `world_athletics_recognized`, the same spelling the mobile calendar
+//! uses. [`MobileCompetitionDetail::federation_recognized`] is a deprecated duplicate
+//! that stays in the payload for one release; on input both spellings are accepted.
 
 use regex::Regex;
 use scraper::{Html, Selector};
@@ -13,6 +18,7 @@ use serde::{Deserialize, Serialize};
 const REGEX_COUNTRY_CODE: &str = r#"/([a-z]{2})\.png"#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "MobileCompetitionDetailRepr")]
 pub struct MobileCompetitionDetail {
     pub name: String,
     pub date: String,
@@ -20,8 +26,84 @@ pub struct MobileCompetitionDetail {
     pub country_code: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Whether the federation (World Athletics / the national federation) recognizes
+    /// this competition.
+    ///
+    /// This is the canonical spelling, the same one the mobile calendar uses in
+    /// [`crate::models::competitions_list_mobile::MobileCompetitionsListElement`].
+    pub world_athletics_recognized: bool,
+    /// **Deprecated.** Duplicate of [`MobileCompetitionDetail::world_athletics_recognized`],
+    /// kept in the serialized payload for one release.
+    ///
+    /// This payload used to be the only place that called the flag
+    /// `federation_recognized` while the calendar called it
+    /// `world_athletics_recognized`, so every consumer had to map both. Both names are
+    /// still emitted; read `world_athletics_recognized` in new code. The field is filled
+    /// from the same value when parsing or deserializing, so the two cannot disagree.
     pub federation_recognized: bool,
     pub categories: Vec<CompetitionCategoryGroup>,
+}
+
+/// Deserialization mirror of [`MobileCompetitionDetail`].
+///
+/// Deserializing goes through this type so both spellings of the federation flag are
+/// accepted as two optional keys rather than one aliased key: a payload that carries
+/// both (this type's own serialization, or a client that merged a calendar element
+/// into a detail object) would otherwise trip serde's duplicate-field error.
+///
+/// Keep the field list in sync with [`MobileCompetitionDetail`]; the `From` impl below
+/// makes that a compile error rather than a silent omission.
+#[derive(Deserialize)]
+struct MobileCompetitionDetailRepr {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    date: String,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    country_code: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    world_athletics_recognized: Option<bool>,
+    #[serde(default)]
+    federation_recognized: Option<bool>,
+    #[serde(default)]
+    categories: Vec<CompetitionCategoryGroup>,
+}
+
+impl From<MobileCompetitionDetailRepr> for MobileCompetitionDetail {
+    fn from(repr: MobileCompetitionDetailRepr) -> Self {
+        let world_athletics_recognized =
+            resolve_federation_flag(repr.world_athletics_recognized, repr.federation_recognized);
+
+        MobileCompetitionDetail {
+            name: repr.name,
+            date: repr.date,
+            location: repr.location,
+            country_code: repr.country_code,
+            description: repr.description,
+            world_athletics_recognized,
+            federation_recognized: world_athletics_recognized,
+            categories: repr.categories,
+        }
+    }
+}
+
+/// Collapse the two spellings of the federation flag into one value.
+///
+/// The calendar calls it `world_athletics_recognized`, this payload used to call it
+/// `federation_recognized`; both are accepted on input. The canonical spelling wins
+/// when a payload carries both, and a payload that carries neither means "not
+/// recognized".
+fn resolve_federation_flag(
+    world_athletics_recognized: Option<bool>,
+    federation_recognized: Option<bool>,
+) -> bool {
+    world_athletics_recognized
+        .or(federation_recognized)
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,7 +200,7 @@ pub fn parse(html: Html) -> anyhow::Result<MobileCompetitionDetail> {
         .filter(|s| !s.is_empty());
 
     // Federation recognized
-    let federation_recognized = html.select(&badge_sel).next().is_some();
+    let world_athletics_recognized = html.select(&badge_sel).next().is_some();
 
     // Categories table
     let mut categories = Vec::new();
@@ -199,7 +281,9 @@ pub fn parse(html: Html) -> anyhow::Result<MobileCompetitionDetail> {
         location,
         country_code,
         description,
-        federation_recognized,
+        world_athletics_recognized,
+        // Deprecated duplicate, emitted for one release; always equal by construction.
+        federation_recognized: world_athletics_recognized,
         categories,
     })
 }
@@ -292,5 +376,110 @@ fn parse_event_row(
             price,
             capacity_info,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Competition 40214, "Polsstok wedstrijd U14/16" (Dordrecht, Fortius), fetched with
+    /// `page=event&do=get&event_id=40214&language=en_GB&version=1.16`. It carries no
+    /// federation badge, so it is the negative case.
+    const DETAIL_40214: &str = include_str!("../../test-data/competition_detail_mobile_40214.html");
+    /// Competition 40017, "De Kragtigste indoor" (Breda, AV Spiridon), same endpoint. Its
+    /// name is followed by `<i class="fas fa-badge-check atletiekunie">` with the tooltip
+    /// "Dutch Federation recognized", so it is the positive case. The fetch was cut off at
+    /// the HTTP client's 32 KiB reply cap, so the header is complete but the categories
+    /// table is only partial: assert on the header fields only.
+    const DETAIL_40017: &str = include_str!("../../test-data/competition_detail_mobile_40017.html");
+
+    fn parse_fixture(html: &str) -> MobileCompetitionDetail {
+        parse(Html::parse_fragment(html)).expect("fixture parses")
+    }
+
+    #[test]
+    fn federation_badge_is_reported_as_world_athletics_recognized() {
+        let detail = parse_fixture(DETAIL_40017);
+
+        assert_eq!(detail.name, "De Kragtigste indoor");
+        assert_eq!(detail.location, "Breda, AV Spiridon");
+        assert_eq!(detail.country_code, "nl");
+        assert!(detail.world_athletics_recognized, "badge is present in the markup");
+        // The deprecated duplicate is always in sync with the canonical flag.
+        assert!(detail.federation_recognized);
+    }
+
+    #[test]
+    fn competition_without_a_badge_is_not_recognized() {
+        let detail = parse_fixture(DETAIL_40214);
+
+        assert_eq!(detail.name, "Polsstok wedstrijd U14/16");
+        assert_eq!(detail.location, "Dordrecht, Fortius");
+        assert_eq!(detail.country_code, "nl");
+        assert_eq!(detail.date, "6 Jan '24, Start time still unknown");
+        // The origin wraps the description over two lines; the text is kept as-is.
+        let description = detail.description.expect("description is parsed");
+        assert!(description.starts_with("Polsstok wedstrijd U"));
+        assert!(description.contains("14/16 PAC Rotterdam"));
+        // The categories table still parses after the deserialization change.
+        assert_eq!(detail.categories.len(), 1);
+        assert_eq!(
+            detail.categories[0].age_groups,
+            ["U16 Boys", "U14 Boys", "U16 Girls", "U14 Girls"]
+        );
+        assert_eq!(detail.categories[0].event_groups[0].label, "Jump");
+        assert_eq!(detail.categories[0].event_groups[0].events, ["Pole vault"]);
+        assert!(!detail.world_athletics_recognized);
+        assert!(!detail.federation_recognized);
+    }
+
+    #[test]
+    fn federation_flag_is_accepted_under_both_spellings() {
+        // Canonical spelling only, as the calendar has always sent it.
+        assert!(resolve_federation_flag(Some(true), None));
+        // Deprecated spelling only, as this payload used to send it.
+        assert!(resolve_federation_flag(None, Some(true)));
+        // Both spellings present: the canonical one wins, no duplicate-field error.
+        assert!(resolve_federation_flag(Some(true), Some(false)));
+        assert!(!resolve_federation_flag(Some(false), Some(true)));
+        // Neither: not recognized.
+        assert!(!resolve_federation_flag(None, None));
+    }
+
+    /// The mirroring below is the body of `#[serde(from = "MobileCompetitionDetailRepr")]`,
+    /// i.e. the code path serde takes when deserializing; the two optional keys are wired
+    /// up in `MobileCompetitionDetailRepr`.
+    #[test]
+    fn deserializing_keeps_the_deprecated_duplicate_in_sync() {
+        for (world_athletics, federation) in [
+            (Some(true), None),
+            (None, Some(true)),
+            (Some(true), Some(true)),
+        ] {
+            let detail: MobileCompetitionDetail = detail_repr(world_athletics, federation).into();
+            assert!(detail.world_athletics_recognized, "{world_athletics:?} {federation:?}");
+            assert!(detail.federation_recognized, "{world_athletics:?} {federation:?}");
+        }
+
+        let detail: MobileCompetitionDetail = detail_repr(None, None).into();
+        assert!(!detail.world_athletics_recognized);
+        assert!(!detail.federation_recognized);
+    }
+
+    fn detail_repr(
+        world_athletics_recognized: Option<bool>,
+        federation_recognized: Option<bool>,
+    ) -> MobileCompetitionDetailRepr {
+        MobileCompetitionDetailRepr {
+            name: "De Kragtigste indoor".to_string(),
+            date: String::new(),
+            location: "Breda, AV Spiridon".to_string(),
+            country_code: "nl".to_string(),
+            description: None,
+            world_athletics_recognized,
+            federation_recognized,
+            categories: Vec::new(),
+        }
     }
 }

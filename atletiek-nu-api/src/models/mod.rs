@@ -1,3 +1,4 @@
+pub mod athlete_by_participant;
 pub mod athlete_event_result;
 pub mod athlete_list;
 pub mod athlete_profile;
@@ -8,5 +9,6 @@ pub mod competitions_list_web;
 pub mod competition_detail_mobile;
 pub mod competition_program_mobile;
 pub mod competition_registrations_list;
+pub mod event_results_mobile;
 pub mod registrations_list;
 pub mod registrations_list_web;

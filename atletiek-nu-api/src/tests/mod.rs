@@ -154,7 +154,7 @@ async fn test_profile_921275() {
     for i in profile.personal_bests {
         match i.event.as_str() {
             "60 meters" => {
-                assert_eq!(i.performance, 9.62);
+                assert_eq!(i.performance, Some(9.62));
                 assert_eq!(i.hand_measured, false);
                 assert_eq!(i.date, NaiveDate::from_ymd_opt(2016, 06, 09).unwrap());
                 assert_eq!(i.country, "NLD");
@@ -162,7 +162,7 @@ async fn test_profile_921275() {
                 assert_eq!(i.attribute, None);
             },
             "Shot put" => {
-                assert_eq!(i.performance, 5.98);
+                assert_eq!(i.performance, Some(5.98));
                 assert_eq!(i.hand_measured, false);
                 assert_eq!(i.date, NaiveDate::from_ymd_opt(2016, 06, 09).unwrap());
                 assert_eq!(i.country, "NLD");
@@ -171,14 +171,14 @@ async fn test_profile_921275() {
             },
             "Long jump" => {
                 if i.wind_speed.is_some() {
-                    assert_eq!(i.performance, 3.36);
+                    assert_eq!(i.performance, Some(3.36));
                     assert_eq!(i.hand_measured, false);
                     assert_eq!(i.date, NaiveDate::from_ymd_opt(2016, 06, 25).unwrap());
                     assert_eq!(i.country, "NLD");
                     assert_eq!(i.location, "Weert");
                     assert_eq!(i.attribute, None);
                 } else {
-                    assert_eq!(i.performance, 3.44);
+                    assert_eq!(i.performance, Some(3.44));
                     assert_eq!(i.hand_measured, false);
                     assert_eq!(i.date, NaiveDate::from_ymd_opt(2016, 06, 09).unwrap());
                     assert_eq!(i.country, "NLD");

@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use log::{info, trace, warn};
 use crate::models::competition_registrations_list::CompetitionRegistrationList;
 
+// Group 1: the numeric event id, group 2: the event slug. The id is part of the href we already
+// follow, so capture it instead of throwing it away.
 const REGEX_EVENT: &'static str =
-    r#"https://www.athletics.app/wedstrijd/uitslagenonderdeel/[\d]{0,}/([A-z\d-]{0,})/"#;
+    r#"https://www.athletics.app/wedstrijd/uitslagenonderdeel/([\d]{0,})/([A-z\d-]{0,})/"#;
 const REGEX_COMPETITION_ID: &'static str = r#"wedstrijd/main/([0-9]{0,})/"#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -23,6 +25,9 @@ pub struct AthleteEventResults {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventResult {
     pub event_name: String,
+    /// The numeric id of the event this row belongs to, taken from the same link as `event_url`
+    /// (`/wedstrijd/uitslagenonderdeel/{event_id}/{slug}/`), so it can key a per-event route.
+    pub event_id: u32,
     pub event_url: String,
     pub items: Vec<EventResultItem>,
 }
@@ -145,7 +150,18 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
                 };
 
                 let href = event.value().attr("href").unwrap();
-                let event_name = re_event.captures_iter(href).next().unwrap()[1].to_string();
+                let Some(event_captures) = re_event.captures_iter(href).next() else {
+                    warn!("Skipping result row: event href does not match the event regex: {}", href);
+                    continue;
+                };
+                let event_name = event_captures[2].to_string();
+                let event_id = match event_captures[1].parse::<u32>() {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!("Skipping result row: cannot parse event id from {}: {}", href, e);
+                        continue;
+                    }
+                };
                 //dbg!(&event_name);
 
                 let fields: Vec<(usize, scraper::ElementRef)> = fields.enumerate().collect();
@@ -170,6 +186,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
 
                         results.push(EventResult {
                             event_name: event_name.clone(),
+                            event_id,
                             event_url: href.to_string(),
                             items: vec![EventResultItem::Position {
                                 position,
@@ -191,6 +208,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
 
                         results.push(EventResult {
                             event_name: event_name.clone(),
+                            event_id,
                             event_url: href.to_string(),
                             items,
                         });
@@ -236,6 +254,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
 
                     results.push(EventResult {
                         event_name: event_name.clone(),
+                        event_id,
                         event_url: href.to_string(),
                         items: vec![EventResultItem::Measurement {
                             result: data,
@@ -259,6 +278,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
             let mut res: Vec<EventResult> = Vec::new();
             for (_, results) in res_map.into_iter() {
                 let name = results[0].event_name.clone();
+                let event_id = results[0].event_id;
                 let url = results[0].event_url.clone();
                 let mut items = Vec::new();
                 for i in results {
@@ -267,6 +287,7 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
 
                 res.push(EventResult {
                     event_name: name,
+                    event_id,
                     event_url: url,
                     items
                 })
@@ -306,4 +327,75 @@ pub fn parse(html: Html) -> anyhow::Result<AthleteEventResults> {
 
 
     Ok(AthleteEventResults { name, competition_id, competition_name, results: res, timetable, participated_in })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desktop results page of participant 1785082; see the fixture header for how much of it is
+    /// a reconstruction (the live web family is behind a Turnstile challenge).
+    const RESULT_PAGE_1785082_HTML: &str =
+        include_str!("../../test-data/athlete_event_result_1785082.html");
+
+    #[test]
+    fn event_id_matches_the_id_in_the_event_url() {
+        let parsed = parse(Html::parse_document(RESULT_PAGE_1785082_HTML)).unwrap();
+
+        assert_eq!(parsed.competition_id, 39688);
+        assert_eq!(parsed.results.len(), 2, "the two 100m heats are grouped into one event");
+
+        // whatever row it is: event_id is the number inside that row's own event_url
+        let re_id = Regex::new(r"uitslagenonderdeel/(\d+)/").unwrap();
+        for result in parsed.results.iter() {
+            let captures = re_id.captures(&result.event_url)
+                .unwrap_or_else(|| panic!("no event id in event_url {}", result.event_url));
+            let expected: u32 = captures[1].parse().unwrap();
+            assert_eq!(
+                result.event_id,
+                expected,
+                "event_id and event_url disagree for {}",
+                result.event_url
+            );
+        }
+    }
+
+    #[test]
+    fn event_result_carries_event_id_and_keeps_its_items() {
+        let parsed = parse(Html::parse_document(RESULT_PAGE_1785082_HTML)).unwrap();
+
+        let hundred = parsed.results.iter()
+            .find(|r| r.event_name == "100m")
+            .expect("expected the 100m result");
+        assert_eq!(hundred.event_id, 12345);
+        assert_eq!(hundred.event_url, "https://www.athletics.app/wedstrijd/uitslagenonderdeel/12345/100m/");
+        assert_eq!(hundred.items.len(), 4, "both heats are merged into this event");
+        assert!(hundred.items.contains(&EventResultItem::Measurement {
+            result: 11.23,
+            wind_speed: Some(1.2),
+            dnf: false,
+            dnf_reason: None,
+        }));
+        assert!(hundred.items.contains(&EventResultItem::Measurement {
+            result: 11.51,
+            wind_speed: Some(0.3),
+            dnf: false,
+            dnf_reason: None,
+        }));
+        assert!(hundred.items.contains(&EventResultItem::Position { position: 3 }));
+        assert!(hundred.items.contains(&EventResultItem::Position { position: 5 }));
+
+        let two_hundred = parsed.results.iter()
+            .find(|r| r.event_name == "200m")
+            .expect("expected the 200m result");
+        assert_eq!(two_hundred.event_id, 12346);
+        assert_eq!(two_hundred.items.len(), 2);
+        assert!(two_hundred.items.contains(&EventResultItem::Measurement {
+            result: 23.04,
+            wind_speed: Some(-0.8),
+            dnf: false,
+            dnf_reason: None,
+        }));
+        assert!(two_hundred.items.contains(&EventResultItem::Position { position: 2 }));
+    }
 }

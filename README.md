@@ -80,6 +80,113 @@ Search for competitions using the mobile API.
 - Number of registrations
 - Club-only flag, World Athletics recognized flag, cancelled flag
 
+A competition that spans several days is listed **once**, with `date_start` and `date_end`
+(`"2024-05-04"` / `"2024-05-05"`); `date_end` equals `date_start` for a single-day competition.
+`location` no longer carries the folded `Club members only` marketing prefix — use `club_only`.
+
+---
+
+#### `GET /mobile/competitions/<id>/registrations?limit=<n>&cursor=<opaque>`
+
+> ✅ **The supported way to list the participants of a competition.** Answers without a Cloudflare
+> Turnstile challenge, unlike the web variant.
+
+The `registration` list is a stable slice ordered by `participant_id`, so walking the cursor cannot
+skip or repeat a participant:
+
+```json
+{
+  "competition_id": 39688,
+  "limit": 200,
+  "participants": [ { "participant_id": 1768105, "name": "…", "category": "…", "events": ["…"] } ],
+  "next_cursor": "v1-…"
+}
+```
+
+- `limit` — page size, default `200`, clamped to `1..=1000`.
+- `cursor` — opaque value from the previous response's `next_cursor` (also advertised as
+  `Link: <…?limit=…&cursor=…>; rel="next"`). `next_cursor` is `null` on the last page. An unknown or
+  malformed cursor yields the first page rather than an error.
+- `GET /v1/competitions/registrations/<id>` is the **legacy alias**: it returns the bare array with no
+  pagination, and it is not the route new clients should target.
+
+---
+
+#### `GET /mobile/events/<event_id>/results?onderdeel_id=<id>|discipline=<name>`
+
+One field of one event, with both ids on every row.
+
+**Parameters:**
+- `event_id` — competition id
+- `onderdeel_id` — global discipline id used by athletics.app itself (`12` = 100 m, `13` = high jump,
+  `49` = pole vault, …). Authoritative; wins when both parameters are given.
+- `discipline` — name resolved against the known discipline table (`100m`, `Pole vault`, `4x400m`).
+  An unresolvable name is a `400` — pass `onderdeel_id` instead. Omitting both returns the whole
+  competition (large: 457 rows / ~550 KB for a one-day meet).
+
+**Response:**
+
+```json
+{
+  "event_id": 39688,
+  "onderdeel_id": 12,
+  "discipline": "100 metres",
+  "rows": [
+    {
+      "position": 1, "participant_id": 1762647, "athlete_id": null,
+      "raw_result": "12.11", "value": 12.11, "unit": "s", "wind_speed": -0.3,
+      "status": "finished", "points": 850, "is_hand_measured": false, "is_indoor": false
+    }
+  ]
+}
+```
+
+`status` is one of `finished|dnf|dns|dq|no_mark`; a row without a numeric mark has `value: null`
+(the crate never leaks the `-2`/`-3`/`9999996..8` sentinels). `athlete_id` is `null` here because the
+page does not carry it — join with `/mobile/athletes/by-participant/<participant_id>`.
+
+---
+
+#### `GET /mobile/athletes/by-participant/<deelnemer_id>`
+
+Maps a per-competition participant id (`deelnemer_id`) to the athlete's global id
+(`ranglijst_score_koppel_id`), which is the ground-truth link between participants and athletes.
+
+```json
+{ "deelnemer_id": 1768105, "athlete_id": 870444, "name": "Nikki Verweij" }
+```
+
+The parser refuses to answer if the page does not resolve to exactly one distinct athlete id, rather
+than picking one.
+
+---
+
+### Response format, caching and limits
+
+- **Errors** are `application/json` with `Cache-Control: no-store`:
+  `{"error": "human sentence", "kind": "invalid_input|upstream_blocked|upstream_error|internal|not_found", "retry_after": 300|null}`.
+  A `503 upstream_blocked` carries `Retry-After`; honour it and back off the whole host instead of
+  retrying single requests.
+- **Successes** carry `Cache-Control` and a strong `ETag` per data class (calendar, detail/program,
+  registrations, results), and answer `If-None-Match` with `304`. Compressed contract: the edge TTL
+  table and the worker's measured cost per route live in
+  [api-cfworker/README.md](./api-cfworker/README.md).
+- **`GET /health`** answers `{"ok":true,"version":"…","cache":"ok"}` without touching athletics.app,
+  so uptime monitors cost nothing upstream.
+- The hosted worker is subject to Cloudflare's CPU limit and to athletics.app's own rate limiting
+  (~50 requests per 10 minutes before the origin starts serving anti-bot challenges), which is what
+  the caching above exists to avoid.
+
+### Payload notes
+
+- The federation flag is called `world_athletics_recognized` on **both** the calendar element and the
+  competition detail. `federation_recognized` is still emitted on the detail object as a deprecated
+  duplicate for one release.
+- `personal_bests[].performance` is a number **or `null`** when the profile page carries a
+  placeholder mark (`0:h,0`, `h`, `DNS`); the raw cell text is kept in `display_performance` and one
+  unreadable mark no longer fails the whole profile.
+- `competitions/results/<participant>` rows carry `event_id` next to `event_url`.
+
 ---
 
 ### Web endpoints (legacy)

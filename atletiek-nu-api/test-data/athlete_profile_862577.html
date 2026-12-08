@@ -1,0 +1,92 @@
+<!--
+    Profile page for athlete 862577, used by the unit tests in src/models/athlete_profile.rs.
+
+    NOTE: this file is a RECONSTRUCTION, not a verbatim capture of
+    https://www.athletics.app/atleet/profiel/862577/ . The capture could not be made from the
+    development sandbox (outbound HTTP to www.athletics.app is blocked there; the origin also
+    answers that path with a 302 before rendering). What is real here is the markup *shape* the
+    parser targets (see docs/research notes in hermod and the selectors in athlete_profile.rs):
+
+        div#records > table#persoonlijkerecords > tbody > tr
+          td 1: event name as the leading text node, optional span.subtext for "manual",
+                "unknown height" or the implement weight ("4 kg")
+          td 2: the mark as the leading text node (e.g. "11,42", "1:02,34", "h"), optional
+                span.subtext > span with the wind ("+1.2 m/s")
+          td 3: span.sortData[data="YYYYMMDDPlace (NLD)"]
+        div#graphTabs > div > script with the chart data
+
+    The row that matters is the `800 meter` one: its mark is the bare hand-measured placeholder
+    `h`, which the parser pads to "0:h,0" and used to reject with
+    `Scraping error: performance regex did not match: 0:h,0`, taking the whole profile down.
+
+    When a real body becomes available it can replace this file: re-point the row-level
+    assertions of `athlete_profile_862577_parses_to_ok_with_personal_bests` at the real rows
+    (the event names and dates below are placeholders). What must keep holding is the point of
+    that test: the `h` row stays a row with `"performance": null` and the document parses to
+    `Ok` with a `personal_bests` array.
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Atletiek.nu - profiel</title>
+</head>
+<body>
+    <div class="pageTitle">Atleet 862577</div>
+
+    <div id="records">
+        <table id="persoonlijkerecords" class="table table-striped">
+            <thead>
+                <tr>
+                    <th>Onderdeel</th>
+                    <th>Prestatie</th>
+                    <th>Datum</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td>100 meter</td>
+                    <td>11,42<span class="subtext"><span>+1.2 m/s</span></span></td>
+                    <td><span class="sortData" data="20210506Beuningen (NLD)">6 mei 2021</span></td>
+                </tr>
+                <tr>
+                    <td>400 meter</td>
+                    <td>1:02,34</td>
+                    <td><span class="sortData" data="20210703Utrecht (NLD)">3 jul 2021</span></td>
+                </tr>
+                <tr>
+                    <td>Long jump</td>
+                    <td>6,05<span class="subtext"><span>-0.4 m/s</span></span></td>
+                    <td><span class="sortData" data="20210821Sint-Michielsgestel (NLD)">21 aug 2021</span></td>
+                </tr>
+                <tr>
+                    <td>Shot put<span class="subtext">4 kg</span></td>
+                    <td>8,45</td>
+                    <td><span class="sortData" data="20210911Venlo (NLD)">11 sep 2021</span></td>
+                </tr>
+                <tr>
+                    <td>800 meter</td>
+                    <td>h</td>
+                    <td><span class="sortData" data="20210925Venlo (NLD)">25 sep 2021</span></td>
+                </tr>
+                <tr class="notThatImportant">
+                    <td>200 meter</td>
+                    <td>26,4h</td>
+                    <td><span class="sortData" data="20220409Weert (NLD)">9 apr 2022</span></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div id="graphTabs">
+        <div id="tab-eventgraph-42">
+            <script>
+                var chart = new Chart(ctx, {title: {text: '100 meter'},subtitle: {text: '2 results'},series: [[Date.UTC(2021, 4, 6),11.42],[Date.UTC(2022, 3, 9),11.51]]});
+                chart.container.attr('id', 'tab-pane#42');
+                chart.historyContainer.attr('id', 'history-scores_42_1');
+            </script>
+        </div>
+    </div>
+</body>
+</html>

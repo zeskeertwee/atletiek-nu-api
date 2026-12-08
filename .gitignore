@@ -1,5 +1,7 @@
 /target/
 /api-cfworker/node_modules/
 /api-cfworker/target/
+/api-cfworker/dist/
+/api-cfworker/.wrangler/
 /.wrangler/
 /.idea/
