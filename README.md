@@ -112,17 +112,17 @@ skip or repeat a participant:
 
 ---
 
-#### `GET /mobile/events/<event_id>/results?onderdeel_id=<id>|discipline=<name>`
+#### `GET /mobile/events/<event_id>/results?onderdeel_id=<id>`
 
 One field of one event, with both ids on every row.
 
 **Parameters:**
 - `event_id` — competition id
-- `onderdeel_id` — global discipline id used by athletics.app itself (`12` = 100 m, `13` = high jump,
-  `49` = pole vault, …). Authoritative; wins when both parameters are given.
-- `discipline` — name resolved against the known discipline table (`100m`, `Pole vault`, `4x400m`).
-  An unresolvable name is a `400` — pass `onderdeel_id` instead. Omitting both returns the whole
-  competition (large: 457 rows / ~550 KB for a one-day meet).
+- `onderdeel_id` — the discipline id **this competition** uses (`12` for 39688's 100 m, `4880` for one
+  of 40017's 60 m sessions). The ids are not global, so read one from the competition's own markup;
+  omitting it returns every table of the competition (large: 457 rows / ~550 KB for a one-day meet).
+  There is no `discipline=<name>` shortcut any more — a name→id table cannot be correct for
+  competitions that number their own events, so that parameter is a `400` explaining this.
 
 **Response:**
 
@@ -130,12 +130,12 @@ One field of one event, with both ids on every row.
 {
   "event_id": 39688,
   "onderdeel_id": 12,
-  "discipline": "100 metres",
+  "discipline": null,
   "rows": [
     {
       "position": 1, "participant_id": 1762647, "athlete_id": null,
       "section": "U20/U18 Vrouwen", "section_id": 351707,
-      "raw_result": "12.11", "value": 12.11, "unit": "s", "wind_speed": -0.3,
+      "raw_result": "12.11", "value": 12.11, "unit": null, "wind_speed": -0.3,
       "status": "finished", "points": 850, "is_hand_measured": false, "is_indoor": false
     }
   ]
@@ -145,6 +145,12 @@ One field of one event, with both ids on every row.
 `status` is one of `finished|dnf|dns|dq|no_mark`; a row without a numeric mark has `value: null`
 (the crate never leaks the `-2`/`-3`/`9999996..8` sentinels). `athlete_id` is `null` here because the
 page does not carry it — join with `/mobile/athletes/by-participant/<participant_id>`.
+
+`unit` is not inferred from the discipline: the origin prints no unit and there is no id→unit table,
+so only a mark with a `:` (a time) is labelled `"s"`; everything else is `null`.
+
+`discipline` is filled only when a section header prints one (an unfiltered page does); a filtered
+page's headers name sections only, so it is `null`.
 
 `section`/`section_id` name the block a row belongs to (gender × age category). **Places restart at 1
 per section**, so one discipline with two sections (the 100 m has a women's block and a men's block)

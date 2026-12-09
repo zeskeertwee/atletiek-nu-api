@@ -6,7 +6,6 @@ use atletiek_nu_api::chrono::{Duration, NaiveDate, offset, ParseError, DateTime,
 use urlencoding;
 use console_error_panic_hook;
 
-use atletiek_nu_api::models::event_results_mobile::onderdeel_id_for_discipline;
 use atletiek_nu_api::models::registrations_list::RegistrationsListElement;
 use http_util::{DataClass, ErrorKind};
 
@@ -542,8 +541,22 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 }
             };
 
-            // `onderdeel_id` is authoritative — it is exactly what the origin filters on — so it
-            // wins when both parameters are given.
+            // `onderdeel_id` is exactly what the origin filters on. It is scoped to this
+            // competition, so the worker cannot resolve one from a discipline name and does
+            // not pretend to: a `discipline` parameter is refused with that explanation.
+            if let Some(name) = pairs.get("discipline") {
+                return error_response(
+                    400,
+                    ErrorKind::InvalidInput.as_str(),
+                    format!(
+                        "The discipline parameter was removed: onderdeel_id is scoped to one \
+                         competition, so pass the numeric id this competition uses for '{}'",
+                        name
+                    ),
+                    None,
+                );
+            }
+
             let onderdeel_id = match pairs.get("onderdeel_id") {
                 Some(raw) => {
                     let raw = raw.trim();
@@ -562,27 +575,7 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                         }
                     }
                 }
-                // A name is only a shortcut for the id. A name the (partial) id table cannot
-                // resolve is refused instead of falling through to the whole competition: "all
-                // disciplines" is a different, far larger answer than the one that was asked for.
-                None => match pairs.get("discipline") {
-                    Some(name) => match onderdeel_id_for_discipline(name) {
-                        Some(onderdeel_id) => Some(onderdeel_id),
-                        None => {
-                            return error_response(
-                                400,
-                                ErrorKind::InvalidInput.as_str(),
-                                format!(
-                                    "Could not resolve discipline '{}' to a discipline id; pass the \
-                                     numeric onderdeel_id parameter instead",
-                                    name
-                                ),
-                                None,
-                            )
-                        }
-                    },
-                    None => None,
-                },
+                None => None,
             };
 
             match atletiek_nu_api::get_event_results_mobile(event_id, onderdeel_id).await {

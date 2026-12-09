@@ -251,8 +251,9 @@ pub async fn get_competition_program_mobile(event_id: u32) -> anyhow::Result<Mob
 /// `athleteapp.php?page=event&do=results` renders the whole competition's result tables,
 /// which the web route (`/wedstrijd/uitslagenonderdeel/:id/:slug/`) cannot: that one is
 /// behind a Cloudflare Turnstile challenge. Adding `onderdeel_id` filters the page down to
-/// a single discipline; the id is global (`12` = 100 m, `49` = pole vault) and can be
-/// looked up with `models::event_results_mobile::onderdeel_id_for_discipline`.
+/// a single discipline, but the id is **scoped to one competition** (39688 calls the 100 m
+/// `12`, 40017 numbers its tables `4880`, …) — take it from that competition's own markup,
+/// never from a global list of discipline ids.
 ///
 /// The rows carry both ids the API needs: `participant_id` (`deelnemer_id`, the key
 /// `get_athlete_by_participant` accepts) per row, and `athlete_id`, which this page does

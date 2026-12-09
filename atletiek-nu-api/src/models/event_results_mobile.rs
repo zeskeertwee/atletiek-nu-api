@@ -36,12 +36,12 @@
 //! women's rows and 22 men's rows, both starting at place 1) cannot be grouped without
 //! it. `section_id` is the origin's id of that block (`351707`, `351708` in that fixture)
 //! and `section` is its header wording. Note that the header is *not* the discipline: on
-//! a filtered page it names the section alone (`"U20/U18 Vrouwen"`), so the discipline
-//! then has to come from the list class or `DISCIPLINES`, while on an unfiltered page it
-//! repeats the discipline behind a separator (`"U20/U18 Vrouwen · 100 metres"`), and only
-//! the part behind the last separator is the discipline. The section keeps the header
-//! line whole; stripping the discipline out of it is what `discipline_from_header` does
-//! for the `discipline` output.
+//! a filtered page it names the section alone (`"U20/U18 Vrouwen"`), while on an
+//! unfiltered page it repeats the discipline behind a separator
+//! (`"U20/U18 Vrouwen · 100 metres"`), and only the part behind the last separator is the
+//! discipline. The section keeps the header line whole; stripping the discipline out of it
+//! is what `discipline_from_header` does for the `discipline` output, which is therefore
+//! `None` whenever the page does not print a discipline.
 //!
 //! A row holds `div.position` (empty for every row that did not finish), `div.result`
 //! (the mark as its *leading text node*, followed by `div.item-footer` = wind and
@@ -68,10 +68,13 @@
 //! Numbers are printed with a dot, never a comma, and sub-minute marks are bare decimals
 //! (`12.11`, `1.75`), while times from one minute up are `m:ss.cc` (`2:15.98`). This
 //! parser accepts a comma as well, because the web family renders it that way, and
-//! converts `m:ss.cc` (and `h:mm:ss.cc`) into seconds, so `value` is a plain number in
-//! the unit that `unit` names. `unit` itself is never printed: it is derived from the
-//! discipline id of the list the row belongs to (`DISCIPLINES`), with a `:` in the raw
-//! mark as the fallback for ids that are not in the table yet.
+//! converts `m:ss.cc` (and `h:mm:ss.cc`) into seconds, so `value` is a plain number.
+//!
+//! `unit` is never printed either, and it is **not** inferred from the discipline: the
+//! page hands out no unit and `onderdeel_id` is scoped to one competition, so there is no
+//! static id→unit mapping that would be true for every competition. The only trustworthy
+//! hint is the mark's own shape: a mark with a `:` is a time and gets `"s"`, every other
+//! mark gets `None` (`12.11` could be seconds or metres without knowing the event).
 //!
 //! `is_hand_measured` is a trailing `h` on the mark (defensive: not observed on this
 //! route). `is_indoor` is always `false`: this markup carries no indoor marker at all —
@@ -91,7 +94,7 @@ const ATTR_EVENT_ID: &str = "data-event_id";
 
 /// One block per section (gender × age category). On an unfiltered page its header
 /// repeats the discipline (`"U20/U18 Vrouwen · 100 metres"`); on a filtered page it
-/// only names the section, so the discipline then comes from `DISCIPLINES`.
+/// only names the section, so the payload has no discipline for it.
 const CLASS_SECTION: &str = "startlist-sectie";
 const SELECTOR_SECTION_TITLE: &str = "div.startgroep-kop > span";
 /// The section's own id on the origin (`data-chip="rl351707"` is section `351707`).
@@ -136,9 +139,9 @@ pub struct EventResultsMobile {
     /// of being passed off as one discipline.
     pub onderdeel_id: Option<u32>,
     /// The best discipline label the page offers: the header's own wording on an
-    /// unfiltered page, `DISCIPLINES` when the header only names the section, and
-    /// `None` when the payload mixes disciplines (or has no rows at all). The label
-    /// round-trips through [`onderdeel_id_for_discipline`].
+    /// unfiltered page, and `None` when the headers name only sections (a filtered page
+    /// does, and so does a payload that mixes disciplines). The origin prints no
+    /// discipline id→name mapping, so this column is the only source.
     pub discipline: Option<String>,
     /// The rows in document order: section by section, list by list, top to bottom.
     /// Every row names the section it came from in [`EventResultRow::section`] and
@@ -215,108 +218,13 @@ pub enum EventResultStatus {
     NoMark,
 }
 
-/// One discipline id (`onderdeel_id`) with the label the origin renders for it and the
-/// unit of its marks.
-///
-/// The table is incomplete by nature — it only holds the ids seen so far, and the origin
-/// keeps adding ids. An unknown id is not fatal: the unit then falls back to the shape of
-/// the mark, and `discipline` stays `None` when no header names it either.
-struct Discipline {
-    id: u32,
-    /// The label the origin itself prints in a section header.
-    label: &'static str,
-    /// Compact spellings a client sends (`"100m"`); matched after normalisation, so
-    /// casing, spaces and punctuation do not matter.
-    aliases: &'static [&'static str],
-    /// The unit of this discipline's marks; `None` for a pseudo discipline.
-    unit: Option<&'static str>,
-}
-
-const DISCIPLINES: &[Discipline] = &[
-    Discipline { id: 1, label: "Long jump", aliases: &["lj"], unit: Some("m") },
-    Discipline { id: 2, label: "Shot put", aliases: &[], unit: Some("m") },
-    Discipline { id: 6, label: "800 metres", aliases: &["800m"], unit: Some("s") },
-    Discipline { id: 12, label: "100 metres", aliases: &["100m"], unit: Some("s") },
-    Discipline { id: 13, label: "High jump", aliases: &["hj"], unit: Some("m") },
-    Discipline { id: 39, label: "Javelin throw", aliases: &["javelin"], unit: Some("m") },
-    Discipline {
-        id: 45,
-        label: "4 x 400 metres",
-        aliases: &["4x400m", "4x400metres"],
-        unit: Some("s"),
-    },
-    Discipline { id: 49, label: "Pole vault", aliases: &[], unit: Some("m") },
-    Discipline { id: 52, label: "200 metres", aliases: &["200m"], unit: Some("s") },
-    Discipline { id: 62, label: "3000 metres", aliases: &["3000m"], unit: Some("s") },
-    Discipline { id: 72, label: "Discus throw", aliases: &["discus"], unit: Some("m") },
-    Discipline { id: 79, label: "Triple Jump", aliases: &["tj"], unit: Some("m") },
-    Discipline { id: 80, label: "Hammer throw", aliases: &["hammer"], unit: Some("m") },
-    Discipline {
-        id: 155,
-        label: "400 metres hurdles (76cm)",
-        aliases: &["400mhurdles76cm"],
-        unit: Some("s"),
-    },
-    Discipline {
-        id: 156,
-        label: "400 metres hurdles (84cm)",
-        aliases: &["400mhurdles84cm"],
-        unit: Some("s"),
-    },
-    Discipline {
-        id: 157,
-        label: "400 metres hurdles (91cm)",
-        aliases: &["400mhurdles91cm"],
-        unit: Some("s"),
-    },
-    // The "reserve athlete" bucket: rows land here without a result, so it has no unit.
-    Discipline { id: 2734, label: "Reserve atleet", aliases: &[], unit: None },
-];
-
-/// The discipline id for a discipline name, case-, space- and punctuation-insensitively:
-/// `"100m"` and `"100 metres"` both give `Some(12)`, `"Pole vault"` gives `Some(49)`.
-///
-/// A full section header (`"U20/U18 Mannen · Pole vault"`) is accepted as well: only the
-/// part behind the last separator names the discipline.
-///
-/// Returns `None` for a name the table does not know, and for a name that fits more than
-/// one id (nothing in `DISCIPLINES` does today; the hurdle heights need their height to
-/// be named, `"400 metres hurdles (91cm)"` gives `157` while the bare `"400 metres
-/// hurdles"` gives `None` because 155, 156 and 157 all fit it).
-pub fn onderdeel_id_for_discipline(name: &str) -> Option<u32> {
-    let needle = normalize_discipline_name(name);
-
-    if needle.is_empty() {
-        return None;
-    }
-
-    let mut matches = DISCIPLINES
-        .iter()
-        .filter(|discipline| {
-            normalize_discipline_name(discipline.label) == needle
-                || discipline
-                    .aliases
-                    .iter()
-                    .any(|alias| normalize_discipline_name(alias) == needle)
-        })
-        .map(|discipline| discipline.id);
-
-    let first = matches.next()?;
-
-    if matches.next().is_some() {
-        return None;
-    }
-
-    Some(first)
-}
-
 /// Reads a whole result sheet: the page wrapper, then every row the page carries.
 ///
 /// `event_id` is checked against `data-event_id` whenever the page carries one, and
 /// `onderdeel_id` — when given — is checked against the discipline id of every row's
 /// list, so a page that ignores the filter is refused instead of being returned as if it
 /// were one discipline. A bare row (no page wrapper, no list) is accepted, which is what
-/// the row fixtures are; it then takes its unit from `onderdeel_id`.
+/// the row fixtures are.
 ///
 /// Every row keeps the section it came from ([`EventResultRow::section`] and
 /// [`EventResultRow::section_id`]), because a payload may hold several sections and each
@@ -351,19 +259,13 @@ pub fn parse(
             }
         }
 
-        // A row that sits in no list can still be parsed; it then borrows the discipline
-        // from the request, which is all a bare row fixture carries.
-        let discipline_id = context.onderdeel_id.or(onderdeel_id);
-
-        if let Some(label) = context
-            .label
-            .clone()
-            .or_else(|| discipline_id.and_then(label_for_onderdeel_id))
-        {
+        // The discipline label only ever comes from a header that prints one; the origin
+        // has no id→name mapping, so an id alone names nothing.
+        if let Some(label) = context.label.clone() {
             labels.insert(label);
         }
 
-        rows.push(parse_row(row, &markup, &context, discipline_id)?);
+        rows.push(parse_row(row, &markup, &context)?);
     }
 
     if rows.is_empty() && page.is_none() {
@@ -500,14 +402,11 @@ fn section_id_from_chip(chip: &str) -> Option<u32> {
 /// the reason this route exists; every other cell degrades to `None` instead of failing
 /// the whole event over one odd cell.
 ///
-/// `context` is the row's surroundings — its section, and the list it sits in;
-/// `discipline_id` is already resolved (the row's own list first, the request second) and
-/// only decides the unit.
+/// `context` is the row's surroundings — its section, and the list it sits in.
 fn parse_row(
     row: ElementRef<'_>,
     markup: &Markup,
     context: &RowContext,
-    discipline_id: Option<u32>,
 ) -> anyhow::Result<EventResultRow> {
     let participant_id = row
         .value()
@@ -572,7 +471,7 @@ fn parse_row(
     }
 
     let classified = classify_result(raw_result.as_deref());
-    let unit = unit_for_row(discipline_id, raw_result.as_deref());
+    let unit = unit_for_row(raw_result.as_deref());
 
     Ok(EventResultRow {
         position,
@@ -699,30 +598,13 @@ fn is_sentinel(value: f32) -> bool {
     value < 0.0 || value >= SENTINEL_THRESHOLD
 }
 
-/// The unit of a row: the discipline's own unit when the id is known, otherwise a `:` in
-/// the mark is the only hint the page gives.
-fn unit_for_row(discipline_id: Option<u32>, raw_result: Option<&str>) -> Option<&'static str> {
-    if let Some(unit) = discipline_id.and_then(unit_for_onderdeel_id) {
-        return Some(unit);
-    }
-
+/// The unit of a row. The origin prints none, and there is no static id→unit mapping that
+/// would hold for every competition, so the mark's shape is the only honest hint: a mark
+/// with a `:` is a time, everything else could be seconds as well as metres.
+fn unit_for_row(raw_result: Option<&str>) -> Option<&'static str> {
     raw_result
         .filter(|raw| raw.contains(':'))
         .map(|_| "s")
-}
-
-fn unit_for_onderdeel_id(onderdeel_id: u32) -> Option<&'static str> {
-    DISCIPLINES
-        .iter()
-        .find(|discipline| discipline.id == onderdeel_id)
-        .and_then(|discipline| discipline.unit)
-}
-
-fn label_for_onderdeel_id(onderdeel_id: u32) -> Option<String> {
-    DISCIPLINES
-        .iter()
-        .find(|discipline| discipline.id == onderdeel_id)
-        .map(|discipline| discipline.label.to_string())
 }
 
 /// Only the part behind the last separator of a section header names the discipline:
@@ -738,20 +620,6 @@ fn discipline_from_header(header: &str) -> Option<String> {
     } else {
         Some(discipline)
     }
-}
-
-/// Case-, space- and punctuation-insensitive form of a discipline name, with a section
-/// header reduced to the part behind the last separator.
-fn normalize_discipline_name(name: &str) -> String {
-    let name = match name.rsplit_once(|character| DISCIPLINE_SEPARATORS.contains(&character)) {
-        Some((_, discipline)) => discipline,
-        None => name,
-    };
-
-    name.chars()
-        .flat_map(|character| character.to_lowercase())
-        .filter(|character| character.is_alphanumeric())
-        .collect()
 }
 
 /// Verifies the page belongs to the requested competition. A page without
@@ -872,9 +740,9 @@ mod tests {
         assert_eq!(results.event_id, 39688);
         assert_eq!(results.onderdeel_id, Some(12));
         assert_eq!(results.rows.len(), 43);
-        // The header of a filtered page only names the section, so the label comes from
-        // the discipline table.
-        assert_eq!(results.discipline.as_deref(), Some("100 metres"));
+        // The header of a filtered page only names the section and the origin prints no
+        // id→name mapping, so the payload cannot name the discipline.
+        assert_eq!(results.discipline, None);
     }
 
     #[test]
@@ -1053,21 +921,20 @@ mod tests {
         // The origin keeps printing a wind reading on a row without a mark; it is
         // reported as printed rather than dropped.
         assert_eq!(dns.wind_speed, Some(0.2));
-        assert_eq!(dns.unit.as_deref(), Some("s"));
+        assert_eq!(dns.unit, None);
         assert!(!dns.is_hand_measured);
         assert!(!dns.is_indoor);
     }
 
     #[test]
-    fn a_sprint_is_measured_in_seconds() {
+    fn a_bare_decimal_carries_no_unit() {
         let results = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
 
+        // `12.11` has no colon, and the origin prints no unit and no id→unit mapping, so
+        // this payload cannot say "seconds" without guessing.
         assert!(
-            results
-                .rows
-                .iter()
-                .all(|row| row.unit.as_deref() == Some("s")),
-            "every list in this payload is onderdeel 12"
+            results.rows.iter().all(|row| row.unit.is_none()),
+            "no row of a bare-decimal sheet can name its unit"
         );
 
         let first = &results.rows[0];
@@ -1149,14 +1016,15 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_row_takes_its_unit_from_the_request() {
-        // A field-event row with no list around it: 5.98 m of long jump, wind -0.6.
+    fn a_bare_row_has_no_unit_from_the_request_id() {
+        // A field-event row with no list around it: 5.98, wind -0.6. `5.98` has no colon
+        // and the id the request carries is scoped to one competition, so no unit.
         let row = single_row(FIXTURE_ROW_LONG_JUMP, Some(1));
 
         assert_eq!(row.status, EventResultStatus::Finished);
         assert_eq!(row.raw_result.as_deref(), Some("5.98"));
         assert_eq!(row.value, Some(5.98));
-        assert_eq!(row.unit.as_deref(), Some("m"));
+        assert_eq!(row.unit, None);
         assert_eq!(row.wind_speed, Some(-0.6));
         assert_eq!(row.points, Some(902));
         assert_eq!(row.participant_id, Some(1764482));
@@ -1225,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_discipline_from_the_header_or_the_id() {
+    fn reads_the_discipline_from_the_header_when_the_page_prints_one() {
         // What an unfiltered page prints.
         assert_eq!(
             discipline_from_header("U20/U18 Vrouwen · 100 metres").as_deref(),
@@ -1239,34 +1107,6 @@ mod tests {
             discipline_from_header("U20/U18 Mannen · 400 metres hurdles (91cm)").as_deref(),
             Some("400 metres hurdles (91cm)")
         );
-    }
-
-    #[test]
-    fn finds_the_discipline_ids_of_the_table() {
-        assert_eq!(onderdeel_id_for_discipline("100m"), Some(12));
-        assert_eq!(onderdeel_id_for_discipline("100 metres"), Some(12));
-        assert_eq!(onderdeel_id_for_discipline(" 100 M "), Some(12));
-        assert_eq!(onderdeel_id_for_discipline("Pole vault"), Some(49));
-        assert_eq!(onderdeel_id_for_discipline("polevault"), Some(49));
-        assert_eq!(onderdeel_id_for_discipline("Long jump"), Some(1));
-        assert_eq!(onderdeel_id_for_discipline("4 x 400 metres"), Some(45));
-        assert_eq!(onderdeel_id_for_discipline("4x400m"), Some(45));
-        assert_eq!(onderdeel_id_for_discipline("Javelin throw"), Some(39));
-        // A whole section header is accepted too.
-        assert_eq!(
-            onderdeel_id_for_discipline("U20/U18 Mannen · Pole vault"),
-            Some(49)
-        );
-        // The hurdle heights need their height: the bare label fits three ids.
-        assert_eq!(
-            onderdeel_id_for_discipline("400 metres hurdles (91cm)"),
-            Some(157)
-        );
-        assert_eq!(onderdeel_id_for_discipline("400 metres hurdles"), None);
-        // Unknown, empty and nonsense names map to nothing rather than to a guess.
-        assert_eq!(onderdeel_id_for_discipline("Cricket"), None);
-        assert_eq!(onderdeel_id_for_discipline(""), None);
-        assert_eq!(onderdeel_id_for_discipline("   "), None);
     }
 
     #[test]
@@ -1314,20 +1154,14 @@ mod tests {
     }
 
     #[test]
-    fn derives_the_unit_from_the_discipline_and_the_mark() {
-        assert_eq!(unit_for_onderdeel_id(12), Some("s"));
-        assert_eq!(unit_for_onderdeel_id(49), Some("m"));
-        assert_eq!(unit_for_onderdeel_id(2734), None);
-        assert_eq!(unit_for_onderdeel_id(999999), None);
-
-        // Known discipline: the table wins, whatever the mark looks like.
-        assert_eq!(unit_for_row(Some(12), Some("2:15.98")), Some("s"));
-        // Unknown discipline with a colon in the mark: seconds.
-        assert_eq!(unit_for_row(None, Some("2:15.98")), Some("s"));
-        // Unknown discipline, no colon, no mark: nothing to go on.
-        assert_eq!(unit_for_row(None, Some("12.11")), None);
-        assert_eq!(unit_for_row(None, Some("DNS")), None);
-        // The "reserve athlete" bucket has no unit, so the mark decides.
-        assert_eq!(unit_for_row(Some(2734), Some("DNS")), None);
+    fn derives_the_unit_from_the_shape_of_the_mark_only() {
+        // A mark with a colon is a time; the page never prints a unit and there is no
+        // id→unit table, so a bare decimal could be seconds as well as metres.
+        assert_eq!(unit_for_row(Some("2:15.98")), Some("s"));
+        assert_eq!(unit_for_row(Some("1:02:03.4")), Some("s"));
+        assert_eq!(unit_for_row(Some("12.11")), None);
+        assert_eq!(unit_for_row(Some("1.75")), None);
+        assert_eq!(unit_for_row(Some("DNS")), None);
+        assert_eq!(unit_for_row(None), None);
     }
 }

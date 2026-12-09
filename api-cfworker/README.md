@@ -165,16 +165,15 @@ their own events. A client that needs the id reads that competition's result tab
 `/mobile/events/{event_id}/results` (each row carries `section`/`section_id`, and the filtered
 response echoes the `onderdeel_id` it was asked for).
 
-`GET /mobile/events/[event_id]/results?[onderdeel_id]&[discipline]` — mobile family, **recommended**
+`GET /mobile/events/[event_id]/results?[onderdeel_id]` — mobile family, **recommended**
 ---
 `event_id`: a valid competition ID
 
 `onderdeel_id`: *optional* discipline id **of this competition** — the id the origin itself filters
 the table on (`12` for 39688's 100 m, `4880` for one of 40017's 60 m sessions). It is not a global
-constant; take it from the competition's own markup or from a response you already have.
-
-`discipline`: *optional* discipline name, resolved to an `onderdeel_id` by the worker
-(case-, space- and punctuation-insensitive: `100m`, `100 metres`, `100 M` all work)
+constant; take it from the competition's own markup or from a response you already have. There is no
+`discipline` parameter: the worker has no name→id table, because such a table would be wrong for
+every competition that numbers its own events. Passing `discipline` is a `400` that says so.
 
 The whole field of one event — one row per participant in **one** discipline, carrying both ids:
 
@@ -182,7 +181,7 @@ The whole field of one event — one row per participant in **one** discipline, 
 {
   "event_id": 39688,
   "onderdeel_id": 12,
-  "discipline": "100 metres",
+  "discipline": null,
   "rows": [
     {
       "position": 1,
@@ -192,7 +191,7 @@ The whole field of one event — one row per participant in **one** discipline, 
       "section_id": 351707,
       "raw_result": "12.11",
       "value": 12.11,
-      "unit": "s",
+      "unit": null,
       "wind_speed": -0.3,
       "status": "finished",
       "points": 850,
@@ -207,24 +206,18 @@ This is the per-field route the web family cannot offer (`/wedstrijd/uitslagenon
 Turnstile-blocked). It is the ~9× request reduction a backfill wants: one request per event and
 discipline instead of one per participant.
 
-* **One discipline per request.** `onderdeel_id` is authoritative and wins when both parameters are
-  given; `discipline` is only a convenience that is resolved to an id. **The ids are scoped to one
-  competition**: 39688 numbers the 100 m `12`, while 40017 numbers its 60 m sessions `4880`, and
-  asking 40017 for `12` matches no table at all. Take an id from the competition's own markup, or
-  from a response you already have for that competition. The names the worker knows so far (used by
-  `discipline`, and the ids they happen to have in the competitions seen) are `1` long jump, `2` shot
-  put, `6` 800 m, `12` 100 m, `13` high jump, `39` javelin, `45` 4×400 m, `49` pole vault, `52` 200 m,
-  `62` 3000 m, `72` discus, `79` triple jump, `80` hammer, `155`/`156`/`157` 400 m hurdles
-  (76/84/91 cm), `2734` reserve athlete — a `discipline` name that maps to an id this competition
-  does not use is a `404`-style empty answer turned into an error, not a silent empty field.
+* **One discipline per request, by id.** `onderdeel_id` is the only filter, and the worker does not
+  map names to ids (there is no such table any more): **the ids are scoped to one
+  competition** — 39688 numbers the 100 m `12`, 40017 numbers its 60 m sessions `4880`, and asking
+  40017 for `12` matches no table at all. Take an id from the competition's own markup or from a
+  response you already have for that competition.
 * A filter that matches **no** table in that competition is an error (`upstream_error`, message
   saying the ids are scoped to one competition) rather than `{"rows": []}`: an empty field is
   indistinguishable from "nobody competed".
-* An **unresolvable or ambiguous** name (`Cricket`, a bare `400 metres hurdles` — 155/156/157 all
-  fit it) is a `400` whose message says the name could not be resolved and to pass `onderdeel_id`.
-  It never falls back to the whole competition. A non-numeric `onderdeel_id` (or an empty one) is a
-  `400` too, `Invalid onderdeel_id: '<value>' (expected a numeric discipline id)`.
-* Omitting both parameters returns **every** result table of the competition — allowed, but large
+* A **non-numeric or empty** `onderdeel_id` is a `400` (`Invalid onderdeel_id: '<value>' (expected a
+  numeric discipline id)`), and so is the removed `discipline` parameter — its `400` says the ids are
+  scoped to one competition and to pass the numeric one.
+* Omitting the parameter returns **every** result table of the competition — allowed, but large
   (457 rows for 39688, ≈91 KB of JSON from ≈560 KB of upstream HTML) and rarely what you want;
   `?onderdeel_id=12` narrows the same competition to 43 rows (≈8.5 KB).
 * Row fields: `position` (`null` when the athlete has no place, e.g. DNS), `participant_id` (the
@@ -236,12 +229,17 @@ discipline instead of one per participant.
   `351707`); **places restart at 1 in every section**, so group by `section_id` before ranking
   anything — a payload for one discipline usually holds two sections (here 21 women's rows and 22
   men's). `raw_result` is
-  the mark exactly as printed (`12.11`, `2:15.98`, `DNS`, `NM`); `value` is that mark as a number in
-  `unit` (`s` or `m`, `null` when unknown, e.g. `2:15.98` → `135.98` s); a sentinel (`-2`, `-3`,
-  `9999996…`) or a status row never leaks through as a number — `value` is `null` and `status` says
-  why. `wind_speed` is m/s as printed (also on rows without a mark); `points` the points footer;
+  the mark exactly as printed (`12.11`, `2:15.98`, `DNS`, `NM`); `value` is that mark as a number
+  (`2:15.98` → `135.98`); a sentinel (`-2`, `-3`, `9999996…`) or a status row never leaks through as
+  a number — `value` is `null` and `status` says why. `unit` is **not** inferred from the discipline
+  (the worker has no id→unit table and the origin prints none): a mark with a `:` is a time and gets
+  `"s"`, every other mark gets `null`, because `12.11` could be seconds as well as metres.
+  `wind_speed` is m/s as printed (also on rows without a mark); `points` the points footer;
   `is_hand_measured` a trailing `h` on the mark; `is_indoor` is always `false` — this markup has no
   indoor marker.
+* `discipline` is only filled when a section header prints one (an unfiltered page does:
+  `U20/U18 Vrouwen · 100 metres`); on a filtered page the headers name sections only, so it is
+  `null`.
 * `status` is one of `finished`, `dnf`, `dns`, `dq`, `no_mark` (an empty mark cell, `NM`, or a mark
   that is not a number are all `no_mark`).
 * Cached as a results payload: `public, max-age=60`, an hour at the edge, with the usual `ETag` /
