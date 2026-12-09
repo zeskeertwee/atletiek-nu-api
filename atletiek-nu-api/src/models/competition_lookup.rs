@@ -16,7 +16,8 @@
 //! 2024` on days whose calendar lists it), the window is never empty (`startDate == endDate`
 //! answers zero entries), and it starts before the requested day (a competition appears under the
 //! day it **starts**, so `2024-05-05..2024-05-06` lists nothing although three meetings run on
-//! the 5th). Matching is deliberately exact (case and whitespace insensitive) and
+//! the 5th). Matching is deliberately exact (case and whitespace insensitive, plus the trailing
+//! `(Location)` the calendar prints and a participation strips) and
 //! [`CompetitionLookup::competition_id`] is set only when a single entry matches: two meetings a
 //! week apart can share a name, and a wrong id would attribute one competition's entries to
 //! another.
@@ -58,7 +59,7 @@ pub fn lookup(
 
     let mut matches: Vec<MobileCompetitionsListElement> = entries
         .iter()
-        .filter(|entry| normalize_name(&entry.name) == wanted && covers_day(entry, date))
+        .filter(|entry| names_refer_to_the_same_competition(entry, &wanted) && covers_day(entry, date))
         .cloned()
         .collect();
     matches.sort_by_key(|entry| entry.id);
@@ -75,6 +76,36 @@ pub fn lookup(
         competition_id,
         matches,
     }
+}
+
+/// Whether the calendar entry is the competition the caller named.
+///
+/// Both spellings of a name have to be accepted: the calendar keeps the location in parentheses
+/// (`WACT Bronze EA - IFAM Outdoor (Oordegem)`, competition 44083) while a profile participation
+/// has it stripped (`WACT Bronze EA - IFAM Outdoor`), because the page repeats the location in the
+/// option's own subtitle and [`crate::models::athlete_profile_mobile::parse_participations`] takes
+/// it out. The suffix is only ignored when it really is the entry's location, so a parenthetical
+/// that belongs to the name is not silently dropped.
+fn names_refer_to_the_same_competition(entry: &MobileCompetitionsListElement, wanted: &str) -> bool {
+    let printed = normalize_name(&entry.name);
+
+    printed == wanted || without_location_suffix(entry).as_deref() == Some(wanted)
+}
+
+/// `"wact bronze ea - ifam outdoor"` for an entry printed as `"WACT Bronze EA - IFAM Outdoor
+/// (Oordegem)"` whose location is `"Oordegem, AC Eendracht Aalst"`, and `None` when the trailing
+/// parentheses are not the location.
+fn without_location_suffix(entry: &MobileCompetitionsListElement) -> Option<String> {
+    let printed = normalize_name(&entry.name);
+    let head = printed.strip_suffix(')')?;
+    let open = head.rfind('(')?;
+    let inside = head[open + 1..].trim();
+    let place = entry.location.split(',').next().unwrap_or_default().trim();
+
+    if inside.is_empty() || normalize_name(inside) != normalize_name(place) {
+        return None;
+    }
+    Some(head[..open].trim_end().to_string())
 }
 
 /// Whether the entry's printed day range contains `date` (both `YYYY-MM-DD`, so the string
@@ -122,6 +153,15 @@ mod tests {
             club_only: false,
             world_athletics_recognized: false,
             cancelled: false,
+        }
+    }
+
+    /// The same competition with the location the calendar prints in parentheses and the
+    /// profile strips.
+    fn located(id: u32, name: &str, location: &str, date: &str) -> MobileCompetitionsListElement {
+        MobileCompetitionsListElement {
+            location: location.to_string(),
+            ..entry(id, name, date, date)
         }
     }
 
@@ -182,7 +222,8 @@ mod tests {
     /// The real calendar: five competitions, two of them multi-day, so a name that appears on
     /// both days resolves to the same single id.
     #[test]
-    fn the_calendar_fixture_resolves_a_multi_day_competition() {        let entries = calendar();
+    fn the_calendar_fixture_resolves_a_multi_day_competition() {
+        let entries = calendar();
         let ids: Vec<u32> = entries.iter().map(|entry| entry.id).collect();
         assert_eq!(ids, vec![40238, 40240, 40330, 40204, 40273]);
 
@@ -208,6 +249,49 @@ mod tests {
 
         assert_eq!(lookup(&entries, name, "2024-05-04").competition_id, Some(40330));
         assert_eq!(lookup(&entries, name, "2024-05-05").competition_id, Some(40330));
+    }
+
+    /// Measured on the deployed build: competition 44083 is printed as `WACT Bronze EA - IFAM
+    /// Outdoor (Oordegem)` in the calendar while the participation that names it says only
+    /// `WACT Bronze EA - IFAM Outdoor`, because the page repeats the location as the option's
+    /// subtitle.
+    #[test]
+    fn the_location_the_calendar_prints_in_parentheses_is_ignored() {
+        let entries = vec![located(
+            44083,
+            "WACT Bronze EA - IFAM Outdoor (Oordegem)",
+            "Oordegem, AC Eendracht Aalst",
+            "2026-08-01",
+        )];
+
+        assert_eq!(
+            lookup(&entries, "WACT Bronze EA - IFAM Outdoor", "2026-08-01").competition_id,
+            Some(44083)
+        );
+        // The calendar's own spelling still resolves.
+        assert_eq!(
+            lookup(&entries, "WACT Bronze EA - IFAM Outdoor (Oordegem)", "2026-08-01").competition_id,
+            Some(44083)
+        );
+    }
+
+    #[test]
+    fn a_parenthetical_that_is_not_the_location_still_counts() {
+        let entries = vec![located(
+            7,
+            "Memorial Marcel Soetens (Wrc)",
+            "Beveren-Kruibeke-Zwijndrecht, Atletiek Volharding",
+            "2026-07-29",
+        )];
+
+        assert_eq!(
+            lookup(&entries, "Memorial Marcel Soetens", "2026-07-29").competition_id,
+            None
+        );
+        assert_eq!(
+            lookup(&entries, "Memorial Marcel Soetens (Wrc)", "2026-07-29").competition_id,
+            Some(7)
+        );
     }
 
     /// The payload `hermod` decodes: the key names are part of the contract, not an internal

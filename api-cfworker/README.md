@@ -127,10 +127,12 @@ exactly why it is cached for a day at the edge — see the cache table.
 ---
 `name`: the competition name as a participation printed it
 `date`: one competition day (`YYYY-MM-DD`)
-`country`: *optional* ISO-2 country code, default `NL`
+`country`: *optional* ISO-2 country code, default `NL` — pass the participation's `country_code`
+uppercased, or a Belgian meeting will not be found
 
 `{name, date, competition_id, matches}`: the calendar entries whose name equals `name` (case and
-repeated whitespace ignored) and whose `date_start`/`date_end` contain `date`. `competition_id` is
+repeated whitespace ignored, and a trailing `(Location)` that the calendar prints while a
+participation strips it is ignored too) and whose `date_start`/`date_end` contain `date`. `competition_id` is
 the origin's id **only when exactly one entry matches** — two meetings can share a name, so an
 ambiguous name comes back as `null` with the candidates in `matches` instead of a guess. One
 calendar request per call, cached as a calendar window (a day already behind us is immutable).

@@ -139,8 +139,11 @@ needs, since that row carries its competition as display text and no id.
 
 `competition_id` is `null` unless exactly one calendar entry carries that name on that day: names
 are shared, so the candidates come back in `matches` rather than a guess. Name comparison ignores
-case and repeated spaces, and a `date` inside a multi-day competition's range matches it. One
-calendar request per call. Worker route: the standalone `api` binary does not mount it.
+case, repeated spaces and a trailing `(Location)` (the calendar prints `WACT Bronze EA - IFAM
+Outdoor (Oordegem)`, a participation says `WACT Bronze EA - IFAM Outdoor`), and a `date` inside a
+multi-day competition's range matches it — including a day after the competition started. Pass
+`country` from the participation's `country_code`, uppercased. One calendar request per call.
+Worker route: the standalone `api` binary does not mount it.
 
 > Why not on the participation row itself: the profile page names a competition id only for the
 > athlete's **last** competition (measured: one distinct `event_id` link across 180 participations
