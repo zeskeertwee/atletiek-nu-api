@@ -9,11 +9,14 @@
 //! the newest row). A field that is filled on one row out of 180 invites a join that silently
 //! returns one result, so the profile payload stays without it.
 //!
-//! The mobile calendar is the source that does pair a name with an id, one entry per competition.
-//! [`lookup`] matches a name and a day against it. Matching is deliberately exact (case and
-//! whitespace insensitive) and [`CompetitionLookup::competition_id`] is set only when a single
-//! entry matches: two meetings a week apart can share a name, and a wrong id would attribute one
-//! competition's entries to another.
+//! The mobile calendar is the source that does pair a name with an id, one entry per competition,
+//! so [`lookup`] matches a name and a day against it. The caller fetches that day **unfiltered**:
+//! the origin's own `search=` term is not a reliable filter — measured live, it returned nothing
+//! for `Reusel Meerkampen Loopdriekamp mei 2024` on a day whose calendar lists it. Matching is
+//! deliberately exact (case and whitespace insensitive) and
+//! [`CompetitionLookup::competition_id`] is set only when a single entry matches: two meetings a
+//! week apart can share a name, and a wrong id would attribute one competition's entries to
+//! another.
 
 use serde::{Deserialize, Serialize};
 
@@ -191,6 +194,17 @@ mod tests {
 
         // The same name on a day the competition does not cover finds nothing.
         assert_eq!(lookup(&entries, &name, "2024-05-07").competition_id, None);
+    }
+
+    /// The name that failed against the deployed build: the origin's `search=` term dropped it,
+    /// while the unfiltered calendar lists it on both days of the competition.
+    #[test]
+    fn the_name_the_origin_search_dropped_still_resolves() {
+        let entries = calendar();
+        let name = "Reusel Meerkampen Loopdriekamp mei 2024";
+
+        assert_eq!(lookup(&entries, name, "2024-05-04").competition_id, Some(40330));
+        assert_eq!(lookup(&entries, name, "2024-05-05").competition_id, Some(40330));
     }
 
     /// The payload `hermod` decodes: the key names are part of the contract, not an internal

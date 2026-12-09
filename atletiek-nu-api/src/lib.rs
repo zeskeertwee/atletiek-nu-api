@@ -241,8 +241,11 @@ pub async fn search_competitions_mobile(
 /// display text can only turn them into crawl targets by asking which competition a name and a
 /// day refer to.
 ///
-/// One calendar request for that single day, with the name as the origin's own search term, then
-/// an exact (case- and whitespace-insensitive) match on the returned entries.
+/// One calendar request for that single day, then an exact (case- and whitespace-insensitive)
+/// match on the returned entries. The day is fetched **unfiltered**: the origin's own `search=`
+/// term is not a reliable filter (measured live on `64580a7`, `search=Reusel Meerkampen
+/// Loopdriekamp mei 2024` returned nothing for a day whose unfiltered calendar lists that
+/// competition), and matching locally is what the tests cover.
 /// [`CompetitionLookup::competition_id`] is `None` unless exactly one competition matches — a
 /// name can be shared, and the caller decides what an ambiguous answer is worth.
 pub async fn resolve_competition(
@@ -250,7 +253,7 @@ pub async fn resolve_competition(
     name: &str,
     date: NaiveDate,
 ) -> anyhow::Result<CompetitionLookup> {
-    let entries = search_competitions_mobile(country, date, date, name).await?;
+    let entries = search_competitions_mobile(country, date, date, "").await?;
     Ok(models::competition_lookup::lookup(&entries, name, &date.to_string()))
 }
 
