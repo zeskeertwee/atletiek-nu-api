@@ -258,9 +258,12 @@ discipline instead of one per participant.
   and 22 men's). `raw_result` is
   the mark exactly as printed (`12.11`, `2:15.98`, `DNS`, `NM`); `value` is that mark as a number
   (`2:15.98` → `135.98`); a sentinel (`-2`, `-3`, `9999996…`) or a status row never leaks through as
-  a number — `value` is `null` and `status` says why. `unit` is **not** inferred from the discipline
-  (the worker has no id→unit table and the origin prints none): a mark with a `:` is a time and gets
-  `"s"`, every other mark gets `null`, because `12.11` could be seconds as well as metres.
+  a number — `value` is `null` and `status` says why. `unit` is `"s"` for a time and `"m"` for a
+  field mark, `null` when the page does not say: a mark with a `:` is always a time, and any other
+  mark takes its unit from the discipline label in the section header (`12.11` under
+  `100 metres` is seconds, `5.98` under `Long jump` is metres). A filtered page prints no discipline
+  label, so its bare decimals stay `null`; the labels are per language and a combined event
+  (`Meerkamp`) is never labelled.
   `wind_speed` is m/s as printed (also on rows without a mark); `points` the points footer;
   `is_hand_measured` a trailing `h` on the mark; `is_indoor` is always `false` — this markup has no
   indoor marker.

@@ -168,8 +168,11 @@ One field of one event, with both ids on every row.
 (the crate never leaks the `-2`/`-3`/`9999996..8` sentinels). `athlete_id` is `null` here because the
 page does not carry it — join with `/mobile/athletes/by-participant/<participant_id>`.
 
-`unit` is not inferred from the discipline: the origin prints no unit and there is no id→unit table,
-so only a mark with a `:` (a time) is labelled `"s"`; everything else is `null`.
+`unit` is `"s"` for a time and `"m"` for a field mark, and `null` when the page does not say. A mark
+with a `:` is always a time; any other mark takes its unit from the discipline label in the section
+header (`12.11` is seconds under `100 metres`, `5.98` is metres under `Long jump`). A filtered page
+prints no discipline label, so its bare decimals stay `null` — labels also differ per language
+(`100 metres` vs `Hoogspringen sessie 2`), and a combined event (`Meerkamp`) is never labelled.
 
 `discipline` is filled only when a section header prints one (an unfiltered page does); a filtered
 page's headers name sections only, so it is `null`.

@@ -70,11 +70,17 @@
 //! parser accepts a comma as well, because the web family renders it that way, and
 //! converts `m:ss.cc` (and `h:mm:ss.cc`) into seconds, so `value` is a plain number.
 //!
-//! `unit` is never printed either, and it is **not** inferred from the discipline: the
-//! page hands out no unit and `onderdeel_id` is scoped to one competition, so there is no
-//! static id→unit mapping that would be true for every competition. The only trustworthy
-//! hint is the mark's own shape: a mark with a `:` is a time and gets `"s"`, every other
-//! mark gets `None` (`12.11` could be seconds or metres without knowing the event).
+//! `unit` is never printed on the page, and `onderdeel_id` is scoped to one competition, so
+//! there is no static id→unit mapping that would be true everywhere. Two hints remain:
+//!
+//! * the shape of the mark — anything with a `:` is a time, so `value` is in seconds (`"s"`);
+//! * the discipline label in the section header, when the page prints one. A bare decimal
+//!   like `12.11` could be seconds as well as metres, so without a label it stays `None`.
+//!
+//! Which label means what is a name-based mapping, and the origin mixes languages
+//! (`"100 metres"` next to `"Hoogspringen sessie 2"`), so [`unit_from_discipline`] only
+//! answers where the words are unambiguous. Rows from a filtered page have no label at all
+//! (its header names the section only), so their bare decimals stay `None`.
 //!
 //! `is_hand_measured` is a trailing `h` on the mark (defensive: not observed on this
 //! route). `is_indoor` is always `false`: this markup carries no indoor marker at all —
@@ -195,9 +201,10 @@ pub struct EventResultRow {
     /// `None` for every status row, for an empty cell, for text that is not a mark and
     /// for a sentinel value.
     pub value: Option<f32>,
-    /// `"s"` for a mark with a `:` (a time), `None` otherwise: the origin prints no unit
-    /// and the id is competition-scoped, so there is no static id→unit mapping that would
-    /// be true everywhere (`12.11` could be seconds as well as metres).
+    /// `"s"` or `"m"`, and `None` when the page does not say. A mark with a `:` is always a
+    /// time, so it is `"s"`; any other mark takes its unit from the discipline label in the
+    /// section header ([`unit_from_discipline`]) and stays `None` without one. Status rows
+    /// (`DNS`, `DNF`, …) have no mark and therefore no unit.
     pub unit: Option<String>,
     /// Wind reading in m/s as printed (`-0.3`), including on rows without a mark.
     pub wind_speed: Option<f32>,
@@ -595,7 +602,11 @@ fn parse_row(
     }
 
     let classified = classify_result(raw_result.as_deref());
-    let unit = unit_for_row(raw_result.as_deref());
+    let unit = unit_for_row(
+        raw_result.as_deref(),
+        classified.value,
+        context.label.as_deref(),
+    );
 
     Ok(EventResultRow {
         position,
@@ -723,13 +734,84 @@ fn is_sentinel(value: f32) -> bool {
     value < 0.0 || value >= SENTINEL_THRESHOLD
 }
 
-/// The unit of a row. The origin prints none, and there is no static id→unit mapping that
-/// would hold for every competition, so the mark's shape is the only honest hint: a mark
-/// with a `:` is a time, everything else could be seconds as well as metres.
-fn unit_for_row(raw_result: Option<&str>) -> Option<&'static str> {
-    raw_result
-        .filter(|raw| raw.contains(':'))
-        .map(|_| "s")
+/// The unit of a row: `None` when there is no mark, the mark's own shape first (a `:`
+/// is a time), and otherwise what the discipline label says.
+fn unit_for_row(
+    raw_result: Option<&str>,
+    value: Option<f32>,
+    discipline: Option<&str>,
+) -> Option<&'static str> {
+    // A status word (`DNS`), an empty cell or a mark that did not parse: there is nothing
+    // to give a unit to, whatever the discipline is.
+    value?;
+
+    if raw_result.is_some_and(|raw| raw.contains(':')) {
+        return Some(UNIT_SECONDS);
+    }
+
+    discipline.and_then(unit_from_discipline)
+}
+
+/// Seconds, for running, walking and relay events.
+const UNIT_SECONDS: &str = "s";
+/// Metres, for the field events.
+const UNIT_METRES: &str = "m";
+
+/// The words that name a field event, in the languages the origin mixes. Matched as a
+/// substring of the lowercased label, because the labels carry attachments too
+/// (`"Shot put (4kg)"`, `"Hoogspringen sessie 2"`).
+const FIELD_WORDS: &[&str] = &[
+    // English
+    "jump", "vault", "put", "throw", "discus", "hammer", "javelin", "shot",
+    // Dutch — the -n/-en infinitives cover "Verspringen", "Kogelstoten", "Speerwerpen"
+    "springen", "stoten", "werpen", "kogel", "speer", "hamer", "polsstok",
+];
+
+/// The words that name a running, walking or relay event: those are measured in seconds.
+const TRACK_WORDS: &[&str] = &[
+    "meter",
+    "metre",
+    "hurdle",
+    "horden",
+    "relay",
+    "estafette",
+    "sprint",
+    "walk",
+    "wandel",
+    "marathon",
+    "mile",
+    "mijl",
+    "steeple",
+    "loop",
+];
+
+/// The words that name a combined event: those are scored in points, so neither `"s"` nor
+/// `"m"` is right.
+const COMBINED_WORDS: &[&str] = &["meerkamp", "tienkamp", "zevenkamp", "athlon"];
+
+/// The unit a discipline label implies, or `None` when the words are ambiguous.
+///
+/// The label is free text from the origin, so the rules are deliberately conservative: a
+/// combined event answers `None` before anything else (its legs are metres and seconds
+/// both), a field word beats a track word (no field event name contains one, but
+/// `"Kogelslingeren"` must not fall through), and a label with neither word list in it —
+/// `"Meerkamp"`, a session name the origin made up, an empty label — answers `None`.
+fn unit_from_discipline(discipline: &str) -> Option<&'static str> {
+    let label = discipline.to_lowercase();
+
+    if COMBINED_WORDS.iter().any(|word| label.contains(word)) {
+        return None;
+    }
+
+    if FIELD_WORDS.iter().any(|word| label.contains(word)) {
+        return Some(UNIT_METRES);
+    }
+
+    if TRACK_WORDS.iter().any(|word| label.contains(word)) {
+        return Some(UNIT_SECONDS);
+    }
+
+    None
 }
 
 /// Only the part behind the last separator of a section header names the discipline:
@@ -1143,11 +1225,12 @@ mod tests {
     fn a_bare_decimal_carries_no_unit() {
         let results = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
 
-        // `12.11` has no colon, and the origin prints no unit and no id→unit mapping, so
-        // this payload cannot say "seconds" without guessing.
+        // This is a filtered page: its headers name the section only, never the discipline,
+        // so `12.11` has no label to take a unit from and stays `None` instead of being
+        // guessed at.
         assert!(
             results.rows.iter().all(|row| row.unit.is_none()),
-            "no row of a bare-decimal sheet can name its unit"
+            "a sheet without a discipline label cannot name its unit"
         );
 
         let first = &results.rows[0];
@@ -1160,6 +1243,42 @@ mod tests {
         assert_eq!(first.wind_speed, Some(-0.3));
         assert_eq!(first.points, Some(850));
         assert_eq!(first.status, EventResultStatus::Finished);
+    }
+
+    #[test]
+    fn a_labelled_sheet_gives_its_bare_decimals_a_unit() {
+        // An unfiltered page prints the discipline behind the section name, and that label
+        // is what turns `5.98` into metres and `12.11` into seconds.
+        for (label, expected) in [("Long jump", Some("m")), ("100 metres", Some("s"))] {
+            let html = format!(
+                "<div class='startlist-sectie'>\
+                 <div class='startgroep-kop'><span>U20/U18 Vrouwen · {label}</span></div>\
+                 <div class=\"list startlist-athlete-list startlist-athlete-list_39688_351707_1\">\
+                 <ul>{FIXTURE_ROW_LONG_JUMP}</ul></div></div>"
+            );
+            let results = parse_fixture(&html, 39688, None).unwrap();
+
+            assert_eq!(results.rows.len(), 1);
+            assert_eq!(results.rows[0].raw_result.as_deref(), Some("5.98"));
+            assert_eq!(results.rows[0].value, Some(5.98));
+            assert_eq!(
+                results.rows[0].unit.as_deref(),
+                expected,
+                "label {label:?} decides the unit"
+            );
+            assert_eq!(results.discipline.as_deref(), Some(label));
+        }
+
+        // A label the parser does not recognise leaves the unit out rather than guessing.
+        let html = format!(
+            "<div class='startlist-sectie'>\
+             <div class='startgroep-kop'><span>U20/U18 Vrouwen · Meerkamp</span></div>\
+             <div class=\"list startlist-athlete-list startlist-athlete-list_39688_351707_1\">\
+             <ul>{FIXTURE_ROW_LONG_JUMP}</ul></div></div>"
+        );
+        let results = parse_fixture(&html, 39688, None).unwrap();
+
+        assert_eq!(results.rows[0].unit, None);
     }
 
     #[test]
@@ -1367,14 +1486,68 @@ mod tests {
     }
 
     #[test]
-    fn derives_the_unit_from_the_shape_of_the_mark_only() {
-        // A mark with a colon is a time; the page never prints a unit and there is no
-        // id→unit table, so a bare decimal could be seconds as well as metres.
-        assert_eq!(unit_for_row(Some("2:15.98")), Some("s"));
-        assert_eq!(unit_for_row(Some("1:02:03.4")), Some("s"));
-        assert_eq!(unit_for_row(Some("12.11")), None);
-        assert_eq!(unit_for_row(Some("1.75")), None);
-        assert_eq!(unit_for_row(Some("DNS")), None);
-        assert_eq!(unit_for_row(None), None);
+    fn derives_the_unit_from_the_shape_of_the_mark_and_the_discipline() {
+        // A mark with a colon is always a time, whatever the label says.
+        assert_eq!(unit_for_row(Some("2:15.98"), Some(135.98), None), Some("s"));
+        assert_eq!(
+            unit_for_row(Some("1:02:03.4"), Some(3723.4), Some("100 metres")),
+            Some("s")
+        );
+
+        // A bare decimal needs the label: without one it could be seconds or metres.
+        assert_eq!(unit_for_row(Some("12.11"), Some(12.11), None), None);
+        assert_eq!(
+            unit_for_row(Some("12.11"), Some(12.11), Some("100 metres")),
+            Some("s")
+        );
+        assert_eq!(
+            unit_for_row(Some("5.98"), Some(5.98), Some("Long jump")),
+            Some("m")
+        );
+
+        // No mark, no unit — even in a discipline that has one.
+        assert_eq!(unit_for_row(Some("DNS"), None, Some("100 metres")), None);
+        assert_eq!(unit_for_row(None, None, Some("100 metres")), None);
+        // An unreadable mark is no mark either.
+        assert_eq!(unit_for_row(Some("x"), None, Some("Shot put")), None);
+    }
+
+    #[test]
+    fn maps_disciplines_to_units_in_both_languages_of_the_origin() {
+        // English labels, as competition 39688 prints them.
+        assert_eq!(unit_from_discipline("100 metres"), Some("s"));
+        assert_eq!(unit_from_discipline("400 metres hurdles (91cm)"), Some("s"));
+        assert_eq!(unit_from_discipline("4 x 100 metres relay"), Some("s"));
+        assert_eq!(unit_from_discipline("Shot put"), Some("m"));
+        assert_eq!(unit_from_discipline("Discus throw"), Some("m"));
+        assert_eq!(unit_from_discipline("Javelin throw"), Some("m"));
+        assert_eq!(unit_from_discipline("Hammer throw"), Some("m"));
+        assert_eq!(unit_from_discipline("High jump"), Some("m"));
+        assert_eq!(unit_from_discipline("Pole vault"), Some("m"));
+        assert_eq!(unit_from_discipline("Long jump"), Some("m"));
+        assert_eq!(unit_from_discipline("Triple jump"), Some("m"));
+        assert_eq!(unit_from_discipline("Marathon"), Some("s"));
+
+        // Dutch labels, as competition 40017 prints them.
+        assert_eq!(unit_from_discipline("60 meter sessie 2"), Some("s"));
+        assert_eq!(unit_from_discipline("1500 meter"), Some("s"));
+        assert_eq!(unit_from_discipline("110 meter horden"), Some("s"));
+        assert_eq!(unit_from_discipline("Hoogspringen sessie 2"), Some("m"));
+        assert_eq!(unit_from_discipline("Verspringen"), Some("m"));
+        assert_eq!(unit_from_discipline("Hink-stap-springen"), Some("m"));
+        assert_eq!(unit_from_discipline("Polsstokhoogspringen"), Some("m"));
+        assert_eq!(unit_from_discipline("Kogelstoten"), Some("m"));
+        assert_eq!(unit_from_discipline("Kogelslingeren"), Some("m"));
+        assert_eq!(unit_from_discipline("Speerwerpen"), Some("m"));
+        assert_eq!(unit_from_discipline("Snelwandelen"), Some("s"));
+
+        // Combined events are scored in points, and a label with no known word is not
+        // guessed at.
+        assert_eq!(unit_from_discipline("Meerkamp"), None);
+        assert_eq!(unit_from_discipline("Zevenkamp 100 meter"), None);
+        assert_eq!(unit_from_discipline("Heptathlon"), None);
+        assert_eq!(unit_from_discipline("Decathlon"), None);
+        assert_eq!(unit_from_discipline("Mannen senioren"), None);
+        assert_eq!(unit_from_discipline(""), None);
     }
 }
