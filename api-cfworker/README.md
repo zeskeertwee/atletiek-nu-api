@@ -146,8 +146,8 @@ The full program: gender groups → age categories → event groups → events, 
           "name": "U18 Men",
           "event_groups": [
             { "label": "Track Events", "events": [
-                { "name": "100 metres", "onderdeel_id": 12 },
-                { "name": "400 metres hurdles (84cm)", "onderdeel_id": 156 }
+                "100 metres",
+                "400 metres hurdles (84cm)"
             ] }
           ]
         }
@@ -157,20 +157,21 @@ The full program: gender groups → age categories → event groups → events, 
 }
 ```
 
-Every entry in `events` is an object, not a bare string: `name` is the discipline as the program
-prints it and `onderdeel_id` is the global discipline id `/mobile/events/{event_id}/results` filters
-on, so a program entry maps straight onto a results request. The id is resolved from the name
-(the program markup carries no ids) through the same known-id table `?discipline=` uses, so it is
-`null` when that name is not in the table yet or fits several ids — a bare `400 metres hurdles`
-without its height is `null` rather than a guess. The program of 39688 resolves all 17 of its
-events.
+Events are the discipline names as the program prints them. There is deliberately **no
+`onderdeel_id`** on them: this endpoint carries no ids, and `onderdeel_id` is scoped to one
+competition — 39688 numbers the 100 m `12`, while competition 40017 numbers its 60 m sessions
+`4880` — so an id resolved from the name would filter to nothing for the competitions that number
+their own events. A client that needs the id reads that competition's result tables from
+`/mobile/events/{event_id}/results` (each row carries `section`/`section_id`, and the filtered
+response echoes the `onderdeel_id` it was asked for).
 
 `GET /mobile/events/[event_id]/results?[onderdeel_id]&[discipline]` — mobile family, **recommended**
 ---
 `event_id`: a valid competition ID
 
-`onderdeel_id`: *optional* global discipline id — the id the origin itself filters the table on
-(`12` = 100 m, `49` = pole vault)
+`onderdeel_id`: *optional* discipline id **of this competition** — the id the origin itself filters
+the table on (`12` for 39688's 100 m, `4880` for one of 40017's 60 m sessions). It is not a global
+constant; take it from the competition's own markup or from a response you already have.
 
 `discipline`: *optional* discipline name, resolved to an `onderdeel_id` by the worker
 (case-, space- and punctuation-insensitive: `100m`, `100 metres`, `100 M` all work)
@@ -207,12 +208,18 @@ Turnstile-blocked). It is the ~9× request reduction a backfill wants: one reque
 discipline instead of one per participant.
 
 * **One discipline per request.** `onderdeel_id` is authoritative and wins when both parameters are
-  given; `discipline` is only a convenience that is resolved to an id. Ids are global — the same id
-  means the same discipline in every competition. Known ids: `1` long jump, `2` shot put, `6` 800 m,
-  `12` 100 m, `13` high jump, `39` javelin, `45` 4×400 m, `49` pole vault, `52` 200 m, `62` 3000 m,
-  `72` discus, `79` triple jump, `80` hammer, `155`/`156`/`157` 400 m hurdles (76/84/91 cm), `2734`
-  reserve athlete. The table behind `discipline` is **partial** (it only holds the ids seen so far),
-  so pass `onderdeel_id` when you know it.
+  given; `discipline` is only a convenience that is resolved to an id. **The ids are scoped to one
+  competition**: 39688 numbers the 100 m `12`, while 40017 numbers its 60 m sessions `4880`, and
+  asking 40017 for `12` matches no table at all. Take an id from the competition's own markup, or
+  from a response you already have for that competition. The names the worker knows so far (used by
+  `discipline`, and the ids they happen to have in the competitions seen) are `1` long jump, `2` shot
+  put, `6` 800 m, `12` 100 m, `13` high jump, `39` javelin, `45` 4×400 m, `49` pole vault, `52` 200 m,
+  `62` 3000 m, `72` discus, `79` triple jump, `80` hammer, `155`/`156`/`157` 400 m hurdles
+  (76/84/91 cm), `2734` reserve athlete — a `discipline` name that maps to an id this competition
+  does not use is a `404`-style empty answer turned into an error, not a silent empty field.
+* A filter that matches **no** table in that competition is an error (`upstream_error`, message
+  saying the ids are scoped to one competition) rather than `{"rows": []}`: an empty field is
+  indistinguishable from "nobody competed".
 * An **unresolvable or ambiguous** name (`Cricket`, a bare `400 metres hurdles` — 155/156/157 all
   fit it) is a `400` whose message says the name could not be resolved and to pass `onderdeel_id`.
   It never falls back to the whole competition. A non-numeric `onderdeel_id` (or an empty one) is a

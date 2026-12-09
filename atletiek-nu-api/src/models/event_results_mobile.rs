@@ -374,6 +374,20 @@ pub fn parse(
         );
     }
 
+    // `onderdeel_id` is scoped to one competition (39688 calls the 100 m `12`, another
+    // competition numbers the same discipline `4880`), so a filter that matches no table at
+    // all is a wrong id — an empty field would look like "nobody competed".
+    if let Some(requested) = onderdeel_id {
+        if rows.is_empty() {
+            bail!(
+                "event_id {} has no result table for onderdeel_id {}: the ids are scoped to \
+                 one competition, so this id belongs to a different one",
+                event_id,
+                requested
+            );
+        }
+    }
+
     // More than one label means the payload mixes disciplines, and then the page does not
     // name a single discipline at all.
     let discipline = match labels.len() {
@@ -1176,6 +1190,38 @@ mod tests {
             .to_string();
 
         assert!(error.contains("no result table"), "unexpected error: {}", error);
+    }
+
+    #[test]
+    fn a_filter_that_matches_no_table_is_a_wrong_competition_scoped_id() {
+        // The ids are scoped to one competition: 39688 calls the 100 m `12`, while this page
+        // (competition 40017's shape) numbers its 60 m table `4880`. Asking for `12` here
+        // loads the sheet but matches nothing, and an empty field would look like "nobody
+        // competed".
+        let page = r#"
+            <div class="page-content page-event-startlist" data-event_id="40017">
+                <div class="startlist-sectie" data-chip="rl366469">
+                    <div class="startgroep-kop"><span>Senior Men · 60 meter sessie 2</span></div>
+                    <div class="list startlist-athlete-list startlist-athlete-list_40017_366469_4880"></div>
+                </div>
+            </div>
+        "#;
+
+        let error = parse(Html::parse_fragment(page), 40017, Some(12))
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("onderdeel_id"), "unexpected error: {}", error);
+        assert!(error.contains("40017"), "unexpected error: {}", error);
+        assert!(
+            error.contains("scoped to one competition"),
+            "unexpected error: {}",
+            error
+        );
+
+        // Without a filter the same sheet is simply empty, not an error.
+        let unfiltered = parse(Html::parse_fragment(page), 40017, None).unwrap();
+        assert!(unfiltered.rows.is_empty());
     }
 
     #[test]
