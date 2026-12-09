@@ -503,8 +503,8 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
             }
         })
         // The whole field of one event, with both ids per row. One discipline per request:
-        // `onderdeel_id` is the global discipline id the origin itself filters on, and
-        // `discipline` is a convenience that is resolved to one with the crate's table.
+        // `onderdeel_id` is the id **this competition** filters on — it is not global, so
+        // there is no name lookup; see the tables route below for how to discover it.
         .get_async("/mobile/events/:event_id/results", |req, ctx| async move {
             let event_id = match ctx.param("event_id") {
                 Some(raw) => match raw.parse::<u32>() {
@@ -593,6 +593,46 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                         onderdeel_id,
                         msg
                     );
+                    map_scraper_error(&msg)
+                }
+            }
+        })
+        // How a client learns the `onderdeel_id`s: every table the competition has published,
+        // with the section it belongs to. The origin prints the ids nowhere else and they are
+        // competition-scoped, so this is the discovery call for the route above.
+        .get_async("/mobile/events/:event_id/results/tables", |req, ctx| async move {
+            let event_id = match ctx.param("event_id") {
+                Some(raw) => match raw.parse::<u32>() {
+                    Ok(event_id) => event_id,
+                    Err(_) => {
+                        return error_response(
+                            400,
+                            ErrorKind::InvalidInput.as_str(),
+                            format!("Invalid event_id: {}", raw),
+                            None,
+                        )
+                    }
+                },
+                None => {
+                    return error_response(
+                        400,
+                        ErrorKind::InvalidInput.as_str(),
+                        "Missing event_id",
+                        None,
+                    )
+                }
+            };
+
+            match atletiek_nu_api::get_event_results_tables_mobile(event_id).await {
+                Ok(tables) => cacheable_response(
+                    Response::from_json(&tables)?,
+                    DataClass::ParticipantResults,
+                    false,
+                    if_none_match(&req).as_deref(),
+                ),
+                Err(e) => {
+                    let msg = e.to_string();
+                    console_error!("Error listing result tables {}: {}", event_id, msg);
                     map_scraper_error(&msg)
                 }
             }

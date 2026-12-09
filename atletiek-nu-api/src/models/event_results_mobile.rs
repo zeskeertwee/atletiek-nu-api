@@ -104,6 +104,7 @@ const SECTION_CHIP_PREFIX: &str = "rl";
 
 /// The list a row sits in; its class carries `<event_id>_<section_id>_<onderdeel_id>`.
 const CLASS_LIST: &str = "startlist-athlete-list";
+const SELECTOR_LIST: &str = "div.startlist-athlete-list";
 const REGEX_LIST_CLASS: &str = r"startlist-athlete-list_(\d+)_(\d+)_(\d+)";
 
 /// `li.list-header` is skipped by this selector: it has no `data-deelnemer` attribute.
@@ -180,14 +181,23 @@ pub struct EventResultRow {
     /// (`startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`) stands in.
     /// `None` when neither is there — a bare row, or a list in no section.
     pub section_id: Option<u32>,
+    /// The discipline id **this competition** filters this row's table on, from the list
+    /// class `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`. This is the
+    /// id [`crate::get_event_results_mobile`] takes, and the only place the origin hands
+    /// one out — which is why it is exposed per row: an unfiltered payload is then
+    /// self-describing and a client can collect the competition's ids from it. `None` for
+    /// a bare row (no list around it).
+    pub onderdeel_id: Option<u32>,
     /// The mark exactly as the page printed it (`"12.11"`, `"2:15.98"`, `"1.75"`,
     /// `"12.11h"`, `"DNS"`, `"NM"`), or `None` when the cell is empty.
     pub raw_result: Option<String>,
-    /// The mark as a number, in the unit that `unit` names (`2:15.98` becomes `135.98`).
+    /// The mark as a number (`2:15.98` becomes `135.98`).
     /// `None` for every status row, for an empty cell, for text that is not a mark and
     /// for a sentinel value.
     pub value: Option<f32>,
-    /// `"s"`, `"m"`, or `None` when the discipline is unknown and the mark gives no clue.
+    /// `"s"` for a mark with a `:` (a time), `None` otherwise: the origin prints no unit
+    /// and the id is competition-scoped, so there is no static id→unit mapping that would
+    /// be true everywhere (`12.11` could be seconds as well as metres).
     pub unit: Option<String>,
     /// Wind reading in m/s as printed (`-0.3`), including on rows without a mark.
     pub wind_speed: Option<f32>,
@@ -303,6 +313,120 @@ pub fn parse(
         discipline,
         rows,
     })
+}
+
+/// One result table of a competition: the discipline id the table is filtered by, and the
+/// section it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResultTable {
+    /// The id this competition uses for the table's discipline — the `onderdeel_id`
+    /// [`crate::get_event_results_mobile`] expects.
+    pub onderdeel_id: u32,
+    /// The origin's id of the section the table sits in (`data-chip="rl351707"` → `351707`).
+    pub section_id: Option<u32>,
+    /// The section as its header prints it, whole line as always (`"U20/U18 Vrouwen"`).
+    pub section: Option<String>,
+    /// The discipline when the header prints one (`"U20/U18 Vrouwen · 100 metres"` gives
+    /// `"100 metres"`); `None` when the header names only the section.
+    pub discipline: Option<String>,
+}
+
+/// Every result table a competition has, in document order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResultTables {
+    /// The competition the tables belong to, as requested and as `data-event_id` confirms.
+    pub event_id: u32,
+    pub tables: Vec<ResultTable>,
+}
+
+/// Lists the result tables of a competition without reading a single row: one entry per
+/// `div.startlist-athlete-list`, carrying the `onderdeel_id` that filters it.
+///
+/// This is how a client learns the ids. The program and the detail payloads do not print
+/// them, they are scoped to one competition, and the only place they appear is this table
+/// markup — `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`. A competition
+/// that has published no startlists yet has no tables, and then there is nothing to list.
+pub fn parse_tables(html: Html, event_id: u32) -> anyhow::Result<ResultTables> {
+    let markup = Markup::new();
+
+    if let Some(page) = html.select(&markup.page).next() {
+        verify_event_id(page, event_id)?;
+    }
+
+    let mut tables: Vec<ResultTable> = Vec::new();
+
+    for list in html.select(&markup.list) {
+        let Some(classes) = list.value().attr("class") else {
+            continue;
+        };
+
+        let Some(captures) = markup.list_class.captures(classes) else {
+            continue;
+        };
+
+        let Some(onderdeel_id) = captures
+            .get(3)
+            .and_then(|id| id.as_str().parse::<u32>().ok())
+        else {
+            continue;
+        };
+
+        let section_id_from_list = captures
+            .get(2)
+            .and_then(|id| id.as_str().parse::<u32>().ok());
+
+        // The enclosing section names the section, and — when the page prints it — the
+        // discipline as well.
+        let mut section = None;
+        let mut section_id = None;
+
+        for ancestor in list.ancestors() {
+            let Some(ancestor_element) = ancestor.value().as_element() else {
+                continue;
+            };
+
+            if ancestor_element.classes().any(|class| class == CLASS_SECTION) {
+                if let Some(section_element) = ElementRef::wrap(ancestor) {
+                    section = section_element
+                        .select(&markup.section_title)
+                        .next()
+                        .map(|title| normalize_whitespace(&title.text().collect::<String>()))
+                        .filter(|header| !header.is_empty());
+                    section_id = section_element
+                        .value()
+                        .attr(ATTR_SECTION_CHIP)
+                        .and_then(section_id_from_chip)
+                        .or(section_id_from_list);
+                }
+
+                break;
+            }
+        }
+
+        let discipline = section.as_deref().and_then(discipline_from_header);
+
+        let table = ResultTable {
+            onderdeel_id,
+            section_id,
+            section,
+            discipline,
+        };
+
+        if !tables.contains(&table) {
+            tables.push(table);
+        }
+    }
+
+    if tables.is_empty() {
+        bail!(
+            "no result table found for event_id {}: the page has no \
+             div.startlist-athlete-list, so the competition has published no startlists or \
+             results yet",
+            event_id
+        );
+    }
+
+    Ok(ResultTables { event_id, tables })
 }
 
 /// What the wrappers around one row provide: the list names the discipline id, the
@@ -479,6 +603,7 @@ fn parse_row(
         athlete_id: None,
         section: context.section.clone(),
         section_id: context.section_id,
+        onderdeel_id: context.onderdeel_id,
         raw_result,
         value: classified.value,
         unit: unit.map(str::to_string),
@@ -677,6 +802,7 @@ fn normalize_whitespace(text: &str) -> String {
 struct Markup {
     page: Selector,
     section_title: Selector,
+    list: Selector,
     list_class: Regex,
     row: Selector,
     position: Selector,
@@ -691,6 +817,7 @@ impl Markup {
         Markup {
             page: Selector::parse(SELECTOR_PAGE).unwrap(),
             section_title: Selector::parse(SELECTOR_SECTION_TITLE).unwrap(),
+            list: Selector::parse(SELECTOR_LIST).unwrap(),
             list_class: Regex::new(REGEX_LIST_CLASS).unwrap(),
             row: Selector::parse(SELECTOR_ROW).unwrap(),
             position: Selector::parse(SELECTOR_POSITION).unwrap(),
@@ -731,6 +858,92 @@ mod tests {
         assert_eq!(results.rows.len(), 1, "the row fixture holds exactly one row");
 
         results.rows.remove(0)
+    }
+
+    #[test]
+    fn rows_carry_the_id_of_the_table_they_came_from() {
+        let results = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
+
+        assert!(
+            results
+                .rows
+                .iter()
+                .all(|row| row.onderdeel_id == Some(12)),
+            "every row of this sheet is filtered by 39688's id 12"
+        );
+
+        // A bare row sits in no list, so it has no id of its own.
+        let bare = single_row(FIXTURE_ROW_DNS, Some(12));
+        assert_eq!(bare.onderdeel_id, None);
+    }
+
+    #[test]
+    fn lists_the_tables_and_the_ids_they_are_filtered_by() {
+        let tables = parse_tables(Html::parse_fragment(FIXTURE_FILTERED), 39688).unwrap();
+
+        assert_eq!(tables.event_id, 39688);
+        assert_eq!(tables.tables.len(), 2, "{:?}", tables.tables);
+        // The 100 m has two sections, both filtered by this competition's own id 12.
+        assert!(tables.tables.iter().all(|table| table.onderdeel_id == 12));
+        assert_eq!(tables.tables[0].section_id, Some(351707));
+        assert_eq!(tables.tables[1].section_id, Some(351708));
+        assert_eq!(
+            tables.tables[0].section.as_deref(),
+            Some("U20/U18 Vrouwen")
+        );
+        // The filtered page's headers name the section only.
+        assert!(tables.tables.iter().all(|table| table.discipline.is_none()));
+    }
+
+    #[test]
+    fn a_competition_with_its_own_numbering_lists_its_own_ids() {
+        // What 40017's sheet looks like: no `12`, every table with its own id, and headers
+        // that name a per-competition session.
+        let page = r#"
+            <div class="page-content page-event-startlist" data-event_id="40017">
+                <div class="startlist-sectie" data-chip="rl366469">
+                    <div class="startgroep-kop"><span>Senior Men · 60 meter sessie 2</span></div>
+                    <div class="list startlist-athlete-list startlist-athlete-list_40017_366469_4880">
+                        <ul><li data-deelnemer="1"><div class="position">1</div><div class="result">6.99</div></li></ul>
+                    </div>
+                </div>
+                <div class="startlist-sectie" data-chip="rl366470">
+                    <div class="startgroep-kop"><span>Senior Women · 60 meter sessie 2</span></div>
+                    <div class="list startlist-athlete-list startlist-athlete-list_40017_366470_4886">
+                        <ul><li data-deelnemer="2"><div class="position">1</div><div class="result">7.44</div></li></ul>
+                    </div>
+                </div>
+            </div>
+        "#;
+
+        let tables = parse_tables(Html::parse_fragment(page), 40017).unwrap();
+
+        let ids: Vec<u32> = tables.tables.iter().map(|table| table.onderdeel_id).collect();
+        assert_eq!(ids, vec![4880, 4886]);
+        assert_eq!(tables.tables[0].section_id, Some(366469));
+        assert_eq!(
+            tables.tables[0].discipline.as_deref(),
+            Some("60 meter sessie 2")
+        );
+        assert_eq!(
+            tables.tables[1].section.as_deref(),
+            Some("Senior Women · 60 meter sessie 2")
+        );
+    }
+
+    #[test]
+    fn a_competition_without_tables_says_so() {
+        let page = r#"<div class="page-content page-event-startlist" data-event_id="40017"></div>"#;
+
+        let error = parse_tables(Html::parse_fragment(page), 40017)
+            .unwrap_err()
+            .to_string();
+
+        assert!(
+            error.contains("published no startlists"),
+            "unexpected error: {}",
+            error
+        );
     }
 
     #[test]

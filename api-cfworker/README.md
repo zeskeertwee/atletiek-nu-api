@@ -161,9 +161,35 @@ Events are the discipline names as the program prints them. There is deliberatel
 `onderdeel_id`** on them: this endpoint carries no ids, and `onderdeel_id` is scoped to one
 competition — 39688 numbers the 100 m `12`, while competition 40017 numbers its 60 m sessions
 `4880` — so an id resolved from the name would filter to nothing for the competitions that number
-their own events. A client that needs the id reads that competition's result tables from
-`/mobile/events/{event_id}/results` (each row carries `section`/`section_id`, and the filtered
-response echoes the `onderdeel_id` it was asked for).
+their own events. To learn the ids, call `/mobile/events/{event_id}/results/tables` (below).
+
+`GET /mobile/events/[event_id]/results/tables` — mobile family, **how to find the ids**
+---
+`event_id`: a valid competition ID
+
+Every result table the competition has published, one entry per `div.startlist-athlete-list`, with
+the id that filters it and the section it belongs to:
+
+```json
+{
+  "event_id": 40017,
+  "tables": [
+    { "onderdeel_id": 4880, "section_id": 366469, "section": "Senior Men · 60 meter sessie 2", "discipline": "60 meter sessie 2" },
+    { "onderdeel_id": 4886, "section_id": 366470, "section": "Senior Women · 60 meter sessie 2", "discipline": "60 meter sessie 2" }
+  ]
+}
+```
+
+* This is the discovery call for `?onderdeel_id=` on the route below. The ids exist nowhere else:
+  the program and the detail payloads have none, and the origin scopes them to one competition.
+* `onderdeel_id` is the filter; `section_id`/`section` say which block of that discipline the table
+  is; `discipline` is filled when the header prints one (a filtered page's header names only the
+  section). Group the entries by `onderdeel_id` to see the sections of one discipline.
+* It costs one upstream page and no row parsing, and it is cached like a results payload
+  (`public, max-age=60`, an hour at the edge).
+* A competition that has not opened its startlists yet has no tables at all: that is a `500`
+  `upstream_error` saying so, not an empty list — an empty list would be indistinguishable from a
+  broken scrape.
 
 `GET /mobile/events/[event_id]/results?[onderdeel_id]` — mobile family, **recommended**
 ---
@@ -226,9 +252,10 @@ discipline instead of one per participant.
   carries no global athlete id at all, so the join is one
   `/mobile/athletes/by-participant/{participant_id}` hop rather than a fabricated `0`. `section` and
   `section_id` name the block a row belongs to (gender × age category, e.g. `U20/U18 Vrouwen` /
-  `351707`); **places restart at 1 in every section**, so group by `section_id` before ranking
-  anything — a payload for one discipline usually holds two sections (here 21 women's rows and 22
-  men's). `raw_result` is
+  `351707`), and `onderdeel_id` is the id of the table the row came from — so an unfiltered payload
+  is self-describing too. **Places restart at 1 in every section**, so group by `section_id` before
+  ranking anything — a payload for one discipline usually holds two sections (here 21 women's rows
+  and 22 men's). `raw_result` is
   the mark exactly as printed (`12.11`, `2:15.98`, `DNS`, `NM`); `value` is that mark as a number
   (`2:15.98` → `135.98`); a sentinel (`-2`, `-3`, `9999996…`) or a status row never leaks through as
   a number — `value` is `null` and `status` says why. `unit` is **not** inferred from the discipline

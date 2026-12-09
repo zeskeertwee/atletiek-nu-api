@@ -112,6 +112,28 @@ skip or repeat a participant:
 
 ---
 
+#### `GET /mobile/events/<event_id>/results/tables`
+
+How a client finds the `onderdeel_id`s of a competition. Every published table, with the id that
+filters it and the section it belongs to:
+
+```json
+{
+  "event_id": 40017,
+  "tables": [
+    { "onderdeel_id": 4880, "section_id": 366469, "section": "Senior Men · 60 meter sessie 2", "discipline": "60 meter sessie 2" },
+    { "onderdeel_id": 4886, "section_id": 366470, "section": "Senior Women · 60 meter sessie 2", "discipline": "60 meter sessie 2" }
+  ]
+}
+```
+
+The ids appear nowhere else — not in the program, not in the detail payload — and they are scoped to
+one competition, so group by `onderdeel_id` and feed one to the results route below. A competition
+that has not opened its startlists yet has no tables, which is a `500` saying so rather than an empty
+list.
+
+---
+
 #### `GET /mobile/events/<event_id>/results?onderdeel_id=<id>`
 
 One field of one event, with both ids on every row.
@@ -152,9 +174,10 @@ so only a mark with a `:` (a time) is labelled `"s"`; everything else is `null`.
 `discipline` is filled only when a section header prints one (an unfiltered page does); a filtered
 page's headers name sections only, so it is `null`.
 
-`section`/`section_id` name the block a row belongs to (gender × age category). **Places restart at 1
-per section**, so one discipline with two sections (the 100 m has a women's block and a men's block)
-yields two rows with `position: 1`; group by `section_id` before ranking.
+`section`/`section_id` name the block a row belongs to (gender × age category), and `onderdeel_id`
+is the id of the table the row came from, so an unfiltered payload is self-describing too. **Places
+restart at 1 per section**, so one discipline with two sections (the 100 m has a women's block and a
+men's block) yields two rows with `position: 1`; group by `section_id` before ranking.
 
 ---
 
@@ -201,8 +224,7 @@ than picking one.
   apostrophe arrives as `Bibi van 't Veld` instead of `Bibi van &#039;t Veld`.
 - Program `events` entries are the discipline names as printed (`"100 metres"`). They carry no
   `onderdeel_id`: that id is scoped to one competition, so it must be read from the competition's
-  own result tables — `/mobile/events/<event_id>/results` echoes the id it was asked for and its rows
-  carry `section`/`section_id`.
+  own tables with `/mobile/events/<event_id>/results/tables`.
 
 ---
 

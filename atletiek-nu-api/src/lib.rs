@@ -20,7 +20,7 @@ pub use crate::models::competition_detail_mobile::MobileCompetitionDetail;
 pub use crate::models::competition_program_mobile::MobileCompetitionProgram;
 pub use crate::models::competitions_list_mobile::MobileCompetitionsList;
 pub use crate::models::event_results_mobile::{
-    EventResultRow, EventResultStatus, EventResultsMobile,
+    EventResultRow, EventResultStatus, EventResultsMobile, ResultTable, ResultTables,
 };
 use crate::models::registrations_list::RegistrationsList;
 use crate::traits::CompetitionID;
@@ -279,6 +279,23 @@ pub async fn get_event_results_mobile(
 
     let body = send_request(&url).await?;
     models::event_results_mobile::parse(Html::parse_fragment(&body), event_id, onderdeel_id)
+}
+
+/// List the result tables of a competition: the `onderdeel_id` of every discipline it has
+/// published tables for, with the section each table belongs to.
+///
+/// This is the discovery call for the ids [`get_event_results_mobile`] filters on. They are
+/// scoped to one competition and the origin prints them nowhere else — not in the program,
+/// not in the detail payload — so a client reads them here once and then asks for the field
+/// it wants. A competition that has not opened its startlists yet answers with an error
+/// saying so.
+pub async fn get_event_results_tables_mobile(event_id: u32) -> anyhow::Result<ResultTables> {
+    let url = format!(
+        "https://www.athletics.app/athleteapp.php?page=event&do=results&event_id={}&language=en_GB&version=1.16",
+        event_id
+    );
+    let body = send_request(&url).await?;
+    models::event_results_mobile::parse_tables(Html::parse_fragment(&body), event_id)
 }
 
 pub async fn get_competitions_for_time_period(
