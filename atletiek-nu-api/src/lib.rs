@@ -17,7 +17,7 @@ pub use crate::models::athlete_event_result::AthleteEventResults;
 use crate::models::athlete_list::AthleteList;
 pub use crate::models::athlete_profile_mobile::MobileAthleteProfile;
 pub use crate::models::competition_detail_mobile::MobileCompetitionDetail;
-pub use crate::models::competition_program_mobile::MobileCompetitionProgram;
+pub use crate::models::competition_program_mobile::{MobileCompetitionProgram, ProgramEvent};
 pub use crate::models::competitions_list_mobile::MobileCompetitionsList;
 pub use crate::models::event_results_mobile::{
     EventResultRow, EventResultStatus, EventResultsMobile,

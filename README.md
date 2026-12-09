@@ -193,6 +193,10 @@ than picking one.
 - `competitions/results/<participant>` rows carry `event_id` next to `event_url`.
 - Registration text (`name`, `category`, `club_name`, `team_name`, `events`) is HTML-decoded, so an
   apostrophe arrives as `Bibi van 't Veld` instead of `Bibi van &#039;t Veld`.
+- Program `events` entries are objects — `{ "name": "100 metres", "onderdeel_id": 12 }` — so a program
+  entry maps straight onto `/mobile/events/<event_id>/results?onderdeel_id=<id>`. The id is resolved
+  from the printed name (the program markup carries none) and is `null` when the name is not in the
+  known-id table or fits several ids.
 
 ---
 

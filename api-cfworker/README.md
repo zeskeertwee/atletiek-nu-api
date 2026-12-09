@@ -134,7 +134,36 @@ their events and pricing.
 ---
 `id`: a valid competition ID
 
-The timetable of the competition.
+The full program: gender groups → age categories → event groups → events, e.g.
+
+```json
+{
+  "gender_groups": [
+    {
+      "gender": "Men",
+      "categories": [
+        {
+          "name": "U18 Men",
+          "event_groups": [
+            { "label": "Track Events", "events": [
+                { "name": "100 metres", "onderdeel_id": 12 },
+                { "name": "400 metres hurdles (84cm)", "onderdeel_id": 156 }
+            ] }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Every entry in `events` is an object, not a bare string: `name` is the discipline as the program
+prints it and `onderdeel_id` is the global discipline id `/mobile/events/{event_id}/results` filters
+on, so a program entry maps straight onto a results request. The id is resolved from the name
+(the program markup carries no ids) through the same known-id table `?discipline=` uses, so it is
+`null` when that name is not in the table yet or fits several ids — a bare `400 metres hurdles`
+without its height is `null` rather than a guess. The program of 39688 resolves all 17 of its
+events.
 
 `GET /mobile/events/[event_id]/results?[onderdeel_id]&[discipline]` — mobile family, **recommended**
 ---
