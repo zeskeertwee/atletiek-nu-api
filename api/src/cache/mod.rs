@@ -43,6 +43,9 @@ pub enum CachedRequest {
     GetAthleteProfileMobile {
         id: u32
     },
+    GetAthleteByParticipant {
+        deelnemer_id: u32
+    },
     SearchCompetitionsMobile {
         country: String,
         start: NaiveDate,
@@ -102,6 +105,10 @@ impl CachedRequest {
         Self::GetAthleteProfileMobile { id }
     }
 
+    pub fn new_get_athlete_by_participant(deelnemer_id: u32) -> Self {
+        Self::GetAthleteByParticipant { deelnemer_id }
+    }
+
     pub fn new_search_competitions_mobile(
         country: String,
         start: NaiveDate,
@@ -128,6 +135,7 @@ impl CachedRequest {
             Self::SearchAthletes { .. } => Duration::from_secs(HOUR_IN_S * 12),
             Self::GetAthleteProfile { .. } => Duration::from_secs(HOUR_IN_S * 12),
             Self::GetAthleteProfileMobile { .. } => Duration::from_secs(HOUR_IN_S * 12),
+            Self::GetAthleteByParticipant { .. } => Duration::from_secs(HOUR_IN_S * 12),
             Self::SearchCompetitionsMobile { .. } => Duration::from_secs(HOUR_IN_S * 12),
             Self::GetCompetitionDetailMobile { .. } => Duration::from_secs(HOUR_IN_S * 12),
             Self::GetCompetitionProgramMobile { .. } => Duration::from_secs(HOUR_IN_S * 12),
@@ -173,6 +181,11 @@ impl CachedRequest {
             Self::GetAthleteProfileMobile { id } => atletiek_nu_api::get_athlete_profile_mobile(*id)
                 .await
                 .map(|v| rocket::serde::json::to_string(&v).unwrap()),
+            Self::GetAthleteByParticipant { deelnemer_id } => {
+                atletiek_nu_api::get_athlete_by_participant(*deelnemer_id)
+                    .await
+                    .map(|v| rocket::serde::json::to_string(&v).unwrap())
+            }
             Self::SearchCompetitionsMobile { country, start, end, query } => {
                 atletiek_nu_api::search_competitions_mobile(
                     country,

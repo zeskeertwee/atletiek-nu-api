@@ -295,7 +295,11 @@ Returns information on the athlete's profile
 `id`: a valid athlete ID
 
 Name, personal bests and performance history (with wind speed, location and country per
-performance). Makes two upstream requests per cache miss.
+performance), plus `participations`: every `deelnemer_id` of this athlete, newest first, each id
+once, with `kind` (`individual`/`relay`), competition, location, country code and date. That list is
+the bulk direction of the identity mapping — one profile covers ~180 participants, where
+`by-participant` covers one. Makes two upstream requests per cache miss (the list comes on the same
+`do=get` page as the name).
 
 `GET /mobile/athletes/by-participant/[deelnemer_id]` — mobile family, **recommended**
 ---

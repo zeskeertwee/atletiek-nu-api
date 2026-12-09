@@ -467,6 +467,37 @@ mod tests {
         assert!(!detail.federation_recognized);
     }
 
+    /// The payload a client actually receives: both keys present and equal, and a payload that
+    /// only knows the old spelling still deserializes into both.
+    #[test]
+    fn emitted_json_carries_both_spellings_and_accepts_the_old_one() {
+        let detail = parse_fixture(DETAIL_40017);
+        let json = serde_json::to_value(&detail).expect("detail serializes");
+
+        assert_eq!(json["world_athletics_recognized"], serde_json::json!(true));
+        assert_eq!(
+            json["federation_recognized"],
+            json["world_athletics_recognized"]
+        );
+
+        let old_payload = serde_json::json!({
+            "name": "Polsstok wedstrijd U14/16",
+            "date": "6 Jan '24",
+            "location": "Dordrecht, Fortius",
+            "country_code": "nl",
+            "federation_recognized": true,
+            "categories": [],
+        });
+        let parsed: MobileCompetitionDetail =
+            serde_json::from_value(old_payload).expect("old payload deserializes");
+
+        assert!(parsed.world_athletics_recognized);
+        assert_eq!(
+            parsed.federation_recognized,
+            parsed.world_athletics_recognized
+        );
+    }
+
     fn detail_repr(
         world_athletics_recognized: Option<bool>,
         federation_recognized: Option<bool>,

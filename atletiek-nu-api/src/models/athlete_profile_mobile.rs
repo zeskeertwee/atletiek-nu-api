@@ -8,20 +8,74 @@
 //!   - First `div.list-athlete-results > ul` = Personal Records list
 //!   - `div.tabs.graphTabs > div[id^=tab-eventgraph-]` = history tabs per event
 //!   - Each history tab contains a `div.list-athlete-results > ul` with performances
+//!
+//! The *other* page of the same profile (`do=get`) carries the athlete's whole participation
+//! list in a year-grouped `<select name="competitionSelector_…">`. [`parse_participations`]
+//! reads that: it maps one athlete to all of their per-competition `deelnemer_id`s at once,
+//! where [`crate::get_athlete_by_participant`] covers one participant per call.
+
+use std::collections::HashSet;
 
 use chrono::NaiveDate;
 use log::trace;
 use regex::Regex;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use serde::{Deserialize, Serialize};
 
 const REGEX_WIND: &str = r#"([+-]?\d+[.,]\d+)\s*m/s"#;
 const REGEX_COUNTRY_CODE: &str = r#"/([a-z]{2})\.png"#;
+/// The id inside an `<option value="deelnemer_id=2789025">` and inside a
+/// `/relayteam&do=get&deelnemer_id=2476307` link.
+const REGEX_DEELNEMER_ID: &str = r"deelnemer_id=(\d+)";
+/// `Zaterdag 13 september 2025`, the format of the `Datum` row in the participation block.
+const REGEX_DAY_MONTH_YEAR: &str = r"(\d{1,2})\s+([[:alpha:]]+)\s+(\d{4})";
+
+/// The select that lists every competition the athlete took part in, grouped per year.
+const SELECTOR_PARTICIPATION_GROUPS: &str = "select[name^='competitionSelector_'] optgroup";
+const SELECTOR_OPTION: &str = "option";
+/// The lazily loaded block that shows the details of one participation (date, location, …).
+const SELECTOR_COMPETITION_BLOCK: &str = "div[class^='competitionContent_']";
+const SELECTOR_RELAY_LINK: &str = "a[href*='relayteam']";
+const SELECTOR_ROW: &str = "div.row.page-content-white";
+const SELECTOR_ROW_LABEL: &str = "div.col-40";
+const SELECTOR_ROW_VALUE: &str = "div.col-60";
+const SELECTOR_EVENT_NAME: &str = "#event_naam";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileAthleteProfile {
+    pub athlete_id: u32,
     pub name: String,
     pub personal_bests: Vec<MobilePersonalBest>,
+    /// Every participation of this athlete that the profile page lists, newest first.
+    pub participations: Vec<MobileParticipation>,
+}
+
+/// Whether a `deelnemer_id` is the athlete's own entry or a relay team they ran in.
+///
+/// A relay `deelnemer_id` identifies the team, not the athlete: mapping it onto the athlete
+/// would attribute a team result to one of its runners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParticipationKind {
+    Individual,
+    Relay,
+}
+
+/// One participation: a `deelnemer_id` (per competition) with the competition it belongs to.
+///
+/// `kind` is never omitted. The other fields are `null` when the markup does not carry them —
+/// for a relay the competition context is only available when the page rendered its block, so
+/// `competition`/`location`/date are honestly `null` otherwise.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileParticipation {
+    pub deelnemer_id: u32,
+    pub kind: ParticipationKind,
+    pub competition: Option<String>,
+    pub location: Option<String>,
+    pub country_code: Option<String>,
+    pub year: Option<i32>,
+    pub month: Option<u32>,
+    pub day: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,8 +309,15 @@ fn parse_history_tab(tab: &scraper::ElementRef) -> Vec<PerformanceHistoryEntry> 
 
 /// Parse the mobile athlete records page.
 ///
-/// The `name` parameter should be fetched separately from the `do=get` endpoint.
-pub fn parse(html: Html, name: String) -> anyhow::Result<MobileAthleteProfile> {
+/// `athlete_id`, `name` and `participations` come from the `do=get` page of the same profile
+/// (see [`parse_name`] and [`parse_participations`]); they are passed in so this parser only
+/// reads the records page.
+pub fn parse(
+    html: Html,
+    athlete_id: u32,
+    name: String,
+    participations: Vec<MobileParticipation>,
+) -> anyhow::Result<MobileAthleteProfile> {
     let list_sel = Selector::parse("div.list-athlete-results").unwrap();
     let li_sel = Selector::parse("ul > li").unwrap();
     let tab_sel = Selector::parse("div.tabs.graphTabs > div[id^='tab-eventgraph-']").unwrap();
@@ -341,8 +402,10 @@ pub fn parse(html: Html, name: String) -> anyhow::Result<MobileAthleteProfile> {
     }
 
     Ok(MobileAthleteProfile {
+        athlete_id,
         name,
         personal_bests,
+        participations,
     })
 }
 
@@ -366,5 +429,453 @@ pub fn parse_name(html: Html) -> anyhow::Result<String> {
         Ok(name)
     } else {
         Ok(name)
+    }
+}
+
+/// Read the athlete's participation list from the `do=get` page of the mobile profile.
+///
+/// The page carries a `<select name="competitionSelector_…">` whose `<optgroup>`s are years
+/// (`label='2026'`) and whose `<option>`s are competitions:
+///
+/// ```html
+/// <option value="deelnemer_id=2789025" data-month="Aug" data-day="01"
+///         data-subtitle="Oordegem" data-flag="<img src='…/be.png' …>"
+///         >WACT Bronze EA - IFAM Outdoor (Oordegem)</option>
+/// ```
+///
+/// Options whose value is not a `deelnemer_id` (`ranglijst_wedstrijd_id=…&ranglijst_score_koppel_id=…`)
+/// are ranking entries without a participation and are skipped. Relay teams appear once, as
+/// `/relayteam&do=get&deelnemer_id=…` links in the competition block, and are reported with
+/// [`ParticipationKind::Relay`] so a client never maps a team id onto the athlete.
+///
+/// Every `deelnemer_id` appears at most once, and the list is ordered newest first.
+pub fn parse_participations(html: &Html) -> Vec<MobileParticipation> {
+    let group_sel = Selector::parse(SELECTOR_PARTICIPATION_GROUPS).unwrap();
+    let option_sel = Selector::parse(SELECTOR_OPTION).unwrap();
+    let id_re = Regex::new(REGEX_DEELNEMER_ID).unwrap();
+
+    let mut participations: Vec<MobileParticipation> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+
+    for group in html.select(&group_sel) {
+        let year = group
+            .value()
+            .attr("label")
+            .and_then(|label| label.trim().parse::<i32>().ok());
+
+        for option in group.select(&option_sel) {
+            let Some(deelnemer_id) = option
+                .value()
+                .attr("value")
+                .and_then(|value| id_re.captures(value))
+                .and_then(|captures| captures[1].parse::<u32>().ok())
+            else {
+                continue;
+            };
+
+            if !seen.insert(deelnemer_id) {
+                continue;
+            }
+
+            let location = option
+                .value()
+                .attr("data-subtitle")
+                .map(normalize_whitespace)
+                .filter(|location| !location.is_empty());
+            let country_code = option
+                .value()
+                .attr("data-flag")
+                .map(extract_country_code)
+                .filter(|code| !code.is_empty());
+            let competition = {
+                let name = normalize_whitespace(&option.text().collect::<String>());
+                let name = match &location {
+                    // The option repeats the location in parentheses: "… (Oordegem)".
+                    Some(location) => name
+                        .strip_suffix(&format!("({})", location))
+                        .map(str::trim_end)
+                        .unwrap_or(&name)
+                        .to_string(),
+                    None => name,
+                };
+                (!name.is_empty()).then_some(name)
+            };
+
+            participations.push(MobileParticipation {
+                deelnemer_id,
+                kind: ParticipationKind::Individual,
+                competition,
+                location,
+                country_code,
+                year,
+                month: parse_month(option.value().attr("data-month")),
+                day: option
+                    .value()
+                    .attr("data-day")
+                    .and_then(|day| day.trim().parse::<u32>().ok()),
+            });
+        }
+    }
+
+    for relay in parse_relay_participations(html) {
+        if seen.insert(relay.deelnemer_id) {
+            participations.push(relay);
+        }
+    }
+
+    // Newest first, like the select; entries without a date (a relay whose block was not
+    // rendered) sort last. `sort_by` is stable, so equal dates keep the page's order.
+    participations.sort_by(|a, b| date_key(b).cmp(&date_key(a)));
+    participations
+}
+
+fn date_key(participation: &MobileParticipation) -> (i32, u32, u32) {
+    (
+        participation.year.unwrap_or(0),
+        participation.month.unwrap_or(0),
+        participation.day.unwrap_or(0),
+    )
+}
+
+/// Relay teams the athlete ran in, taken from `/relayteam&do=get&deelnemer_id=…` links.
+///
+/// The links live inside the competition block the page rendered (`div.competitionContent_…`),
+/// so the date and location of that block are the relay's. A link outside such a block is still
+/// reported — the id matters — but without competition context.
+fn parse_relay_participations(html: &Html) -> Vec<MobileParticipation> {
+    let block_sel = Selector::parse(SELECTOR_COMPETITION_BLOCK).unwrap();
+    let link_sel = Selector::parse(SELECTOR_RELAY_LINK).unwrap();
+
+    let mut relays: Vec<MobileParticipation> = Vec::new();
+    let mut seen: HashSet<u32> = HashSet::new();
+
+    for block in html.select(&block_sel) {
+        let context = relay_block_context(&block);
+        for link in block.select(&link_sel) {
+            push_relay(&mut relays, &mut seen, &link, &context);
+        }
+    }
+
+    // Links outside a rendered block: still a relay participation, just without context.
+    let empty = RelayContext::default();
+    for link in html.select(&link_sel) {
+        push_relay(&mut relays, &mut seen, &link, &empty);
+    }
+
+    relays
+}
+
+fn push_relay(
+    relays: &mut Vec<MobileParticipation>,
+    seen: &mut HashSet<u32>,
+    link: &ElementRef,
+    context: &RelayContext,
+) {
+    let Some(deelnemer_id) = relay_deelnemer_id(link) else {
+        return;
+    };
+
+    if !seen.insert(deelnemer_id) {
+        return;
+    }
+
+    relays.push(MobileParticipation {
+        deelnemer_id,
+        kind: ParticipationKind::Relay,
+        competition: context.competition.clone(),
+        location: context.location.clone(),
+        country_code: None,
+        year: context.date.map(|(year, _, _)| year),
+        month: context.date.map(|(_, month, _)| month),
+        day: context.date.map(|(_, _, day)| day),
+    });
+}
+
+fn relay_deelnemer_id(link: &ElementRef) -> Option<u32> {
+    let href = link.value().attr("href")?;
+    if !href.contains("relayteam") {
+        return None;
+    }
+
+    Regex::new(REGEX_DEELNEMER_ID)
+        .unwrap()
+        .captures(href)?
+        .get(1)?
+        .as_str()
+        .parse::<u32>()
+        .ok()
+}
+
+#[derive(Default)]
+struct RelayContext {
+    competition: Option<String>,
+    location: Option<String>,
+    /// `(year, month, day)` of the competition.
+    date: Option<(i32, u32, u32)>,
+}
+
+/// Competition name, location and date of one rendered participation block, read from the
+/// `#event_naam` span and the `Datum`/`Locatie` rows.
+fn relay_block_context(block: &ElementRef) -> RelayContext {
+    let name_sel = Selector::parse(SELECTOR_EVENT_NAME).unwrap();
+    let row_sel = Selector::parse(SELECTOR_ROW).unwrap();
+    let label_sel = Selector::parse(SELECTOR_ROW_LABEL).unwrap();
+    let value_sel = Selector::parse(SELECTOR_ROW_VALUE).unwrap();
+
+    let competition = block
+        .select(&name_sel)
+        .next()
+        .map(|element| normalize_whitespace(&element.text().collect::<String>()))
+        .filter(|name| !name.is_empty());
+
+    let mut location = None;
+    let mut date = None;
+
+    for row in block.select(&row_sel) {
+        let label = row
+            .select(&label_sel)
+            .next()
+            .map(|element| normalize_whitespace(&element.text().collect::<String>()))
+            .unwrap_or_default()
+            .to_lowercase();
+        let value = row
+            .select(&value_sel)
+            .next()
+            .map(|element| normalize_whitespace(&element.text().collect::<String>()))
+            .unwrap_or_default();
+
+        match label.as_str() {
+            "locatie" if location.is_none() && !value.is_empty() => location = Some(value),
+            "datum" if date.is_none() => date = parse_day_month_year(&value),
+            _ => {}
+        }
+    }
+
+    RelayContext {
+        competition,
+        location,
+        date,
+    }
+}
+
+/// `13 september 2025` / `13 Sep 2025` → `(2025, 9, 13)`.
+fn parse_day_month_year(text: &str) -> Option<(i32, u32, u32)> {
+    let captures = Regex::new(REGEX_DAY_MONTH_YEAR).unwrap().captures(text)?;
+    let day = captures.get(1)?.as_str().parse::<u32>().ok()?;
+    let month = parse_month(Some(captures.get(2)?.as_str()))?;
+    let year = captures.get(3)?.as_str().parse::<i32>().ok()?;
+
+    (1..=31).contains(&day).then_some((year, month, day))
+}
+
+/// `Aug` → `8`. The page is requested with `language=en_GB` and prints English abbreviations;
+/// the Dutch spellings are accepted too so a language change cannot silently drop the month.
+fn parse_month(name: Option<&str>) -> Option<u32> {
+    let name = name?.trim().to_lowercase();
+    let abbreviation: String = name.chars().take(3).collect();
+
+    Some(match abbreviation.as_str() {
+        "jan" => 1,
+        "feb" => 2,
+        "mar" | "maa" | "mrt" => 3,
+        "apr" => 4,
+        "may" | "mei" => 5,
+        "jun" => 6,
+        "jul" => 7,
+        "aug" => 8,
+        "sep" => 9,
+        "oct" | "okt" => 10,
+        "nov" => 11,
+        "dec" => 12,
+        _ => return None,
+    })
+}
+
+/// Collapses the template indentation and the newlines the page emits inside option text.
+fn normalize_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// Verbatim capture of
+    /// `athleteapp.php?page=athlete&do=get&ranglijst_score_koppel_id=870565&language=en_GB&version=1.16`
+    /// (146 350 bytes), the page that lists an athlete's participations.
+    const ATHLETE_PAGE_870565: &str = include_str!("../../test-data/athlete_page_870565.html");
+
+    /// Minimal records page: the participation list does not come from here, so this only has
+    /// to satisfy `parse`'s requirement that a personal-best list exists.
+    const EMPTY_RECORDS_PAGE: &str = r#"<div class="list-athlete-results"><ul></ul></div>"#;
+
+    fn athlete_page() -> Html {
+        Html::parse_fragment(ATHLETE_PAGE_870565)
+    }
+
+    fn participation(participations: &[MobileParticipation], id: u32) -> &MobileParticipation {
+        participations
+            .iter()
+            .find(|participation| participation.deelnemer_id == id)
+            .unwrap_or_else(|| panic!("no participation with deelnemer_id {}", id))
+    }
+
+    #[test]
+    fn parses_every_participation_of_870565() {
+        let participations = parse_participations(&athlete_page());
+
+        // 178 options in the year-grouped select plus 2 relay links = 180 participations,
+        // all with a distinct deelnemer_id.
+        assert_eq!(participations.len(), 180);
+
+        let ids: HashSet<u32> = participations
+            .iter()
+            .map(|participation| participation.deelnemer_id)
+            .collect();
+        assert_eq!(
+            ids.len(),
+            participations.len(),
+            "deelnemer_ids must be unique"
+        );
+    }
+
+    #[test]
+    fn participation_carries_the_competition_details() {
+        let participations = parse_participations(&athlete_page());
+        let first = participation(&participations, 2789025);
+
+        assert_eq!(first.kind, ParticipationKind::Individual);
+        // The option text repeats the location in parentheses; that duplicate is dropped.
+        assert_eq!(
+            first.competition.as_deref(),
+            Some("WACT Bronze EA - IFAM Outdoor")
+        );
+        assert_eq!(first.location.as_deref(), Some("Oordegem"));
+        assert_eq!(first.country_code.as_deref(), Some("be"));
+        assert_eq!(
+            (first.year, first.month, first.day),
+            (Some(2026), Some(8), Some(1))
+        );
+    }
+
+    #[test]
+    fn participations_are_ordered_newest_first() {
+        let participations = parse_participations(&athlete_page());
+
+        assert_eq!(participations[0].deelnemer_id, 2789025);
+        assert_eq!(participations[0].year, Some(2026));
+
+        let years: Vec<i32> = participations.iter().filter_map(|p| p.year).collect();
+        assert!(
+            years.windows(2).all(|window| window[0] >= window[1]),
+            "years must not increase: {:?}",
+            years
+        );
+    }
+
+    #[test]
+    fn relay_teams_are_marked_and_never_counted_as_the_athlete() {
+        let participations = parse_participations(&athlete_page());
+        let relay = participation(&participations, 2476307);
+
+        assert_eq!(relay.kind, ParticipationKind::Relay);
+        // The link lives in the competition block the page rendered, which supplies the context.
+        assert_eq!(
+            relay.competition.as_deref(),
+            Some("Brabantse Kampioenschappen voor Pupillen Teams")
+        );
+        assert_eq!(relay.location.as_deref(), Some("Vught"));
+        assert_eq!(
+            (relay.year, relay.month, relay.day),
+            (Some(2025), Some(9), Some(13))
+        );
+        assert_eq!(relay.country_code, None);
+
+        assert_eq!(
+            participations
+                .iter()
+                .filter(|participation| participation.kind == ParticipationKind::Relay)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn ranking_entries_without_a_deelnemer_id_are_skipped() {
+        let html = Html::parse_fragment(
+            r#"<select name="competitionSelector_abc">
+                 <optgroup label='2026'>
+                   <option value="deelnemer_id=1" data-month="Aug" data-day="01"
+                           data-subtitle="Utrecht">Zomerwedstrijd (Utrecht)</option>
+                   <option value="ranglijst_wedstrijd_id=462688&amp;ranglijst_score_koppel_id=870565"
+                           data-month="Jul" data-day="11" data-subtitle="Bulle">Meeting (Bulle)</option>
+                   <option value="deelnemer_id=1" data-month="Jan" data-day="09"
+                           data-subtitle="Utrecht">Zomerwedstrijd (Utrecht)</option>
+                 </optgroup>
+               </select>"#,
+        );
+
+        let participations = parse_participations(&html);
+
+        assert_eq!(participations.len(), 1, "{:?}", participations);
+        assert_eq!(participations[0].deelnemer_id, 1);
+        assert_eq!(participations[0].month, Some(8));
+    }
+
+    #[test]
+    fn relay_link_outside_a_rendered_block_is_still_reported() {
+        let html = Html::parse_fragment(
+            r#"<div class="team"><a href="/relayteam&amp;do=get&amp;deelnemer_id=42" class="link">Team 7</a></div>"#,
+        );
+
+        let participations = parse_participations(&html);
+
+        assert_eq!(participations.len(), 1);
+        assert_eq!(participations[0].deelnemer_id, 42);
+        assert_eq!(participations[0].kind, ParticipationKind::Relay);
+        assert_eq!(participations[0].competition, None);
+    }
+
+    #[test]
+    fn profile_payload_carries_the_participation_list() {
+        let athlete_page = athlete_page();
+        let name = parse_name(athlete_page.clone()).unwrap();
+        let participations = parse_participations(&athlete_page);
+
+        let profile = parse(
+            Html::parse_fragment(EMPTY_RECORDS_PAGE),
+            870565,
+            name,
+            participations,
+        )
+        .unwrap();
+
+        assert_eq!(profile.athlete_id, 870565);
+        assert_eq!(profile.name, "Isabel Van den Berg");
+        assert!(profile.personal_bests.is_empty());
+        assert_eq!(profile.participations.len(), 180);
+
+        let json: Value = serde_json::to_value(&profile).unwrap();
+        assert_eq!(json["athlete_id"], json!(870565));
+        assert_eq!(json["participations"].as_array().unwrap().len(), 180);
+        assert_eq!(json["participations"][0]["kind"], json!("individual"));
+        assert_eq!(json["participations"][0]["deelnemer_id"], json!(2789025));
+        assert_eq!(json["participations"][0]["month"], json!(8));
+        assert_eq!(json["participations"][0]["country_code"], json!("be"));
+    }
+
+    #[test]
+    fn parses_the_dutch_and_english_date_forms_of_a_competition_block() {
+        assert_eq!(
+            parse_day_month_year("Zaterdag 13 september 2025"),
+            Some((2025, 9, 13))
+        );
+        assert_eq!(parse_day_month_year("13 Sep 2025"), Some((2025, 9, 13)));
+        assert_eq!(
+            parse_day_month_year("zondag 1 maart 2026"),
+            Some((2026, 3, 1))
+        );
+        assert_eq!(parse_day_month_year("no date here"), None);
     }
 }

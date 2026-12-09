@@ -81,3 +81,11 @@ pub async fn get_competition_program_mobile(id: u32, cache: RequestCache, rateli
     let req = CachedRequest::new_get_competition_program_mobile(id);
     req.run(cache, ratelimiter).await
 }
+
+/// Mobile endpoint: the global athlete id behind a per-competition `deelnemer_id`.
+/// Not affected by Cloudflare Turnstile anti-bot protection.
+#[get("/mobile/athletes/by-participant/<deelnemer_id>")]
+pub async fn get_athlete_by_participant(deelnemer_id: u32, cache: RequestCache, ratelimiter: &State<RateLimiter>) -> ApiResponse {
+    let req = CachedRequest::new_get_athlete_by_participant(deelnemer_id);
+    req.run(cache, ratelimiter).await
+}

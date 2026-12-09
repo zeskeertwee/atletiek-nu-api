@@ -126,6 +126,7 @@ async fn main() -> Result<(), rocket::Error> {
                 route::search_competitions_mobile,
                 route::get_competition_detail_mobile,
                 route::get_competition_program_mobile,
+                route::get_athlete_by_participant,
             ],
         )
         .manage(cache_managed)

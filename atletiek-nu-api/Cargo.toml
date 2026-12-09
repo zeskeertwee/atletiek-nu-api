@@ -28,6 +28,7 @@ git-version = "0.3.9"
 
 [dev-dependencies]
 criterion = { version = "0.5.1" }
+serde_json = "1.0"
 tokio = { version = "1.42.0", features = ["test-util", "rt-multi-thread", "macros"] }
 
 [[bench]]

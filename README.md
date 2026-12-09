@@ -21,7 +21,8 @@ These endpoints use the athletics.app mobile API and are **not blocked by Cloudf
 
 #### `GET /mobile/athletes/profile/<id>`
 
-Returns an athlete's personal bests with full per-event performance history.
+Returns an athlete's personal bests with full per-event performance history, plus every
+competition they took part in — the bulk direction of the `deelnemer_id` → athlete mapping.
 
 **Parameters:**
 - `id` — athlete ID (`ranglijst_score_koppel_id`)
@@ -29,11 +30,37 @@ Returns an athlete's personal bests with full per-event performance history.
 **Response includes:**
 - Personal bests with event name, performance, wind speed, hand-measured flag, indoor flag, location, country code, date
 - Per-event performance history with wind speed, location, country code, delta/progression
+- `participations`: every `deelnemer_id` of this athlete (newest first, each id once), with the
+  competition, location, country code and date of the participation and a `kind` of
+  `individual` or `relay`
 
 **Example response:**
 ```json
 {
+  "athlete_id": 870565,
   "name": "John Doe",
+  "participations": [
+    {
+      "deelnemer_id": 2789025,
+      "kind": "individual",
+      "competition": "WACT Bronze EA - IFAM Outdoor",
+      "location": "Oordegem",
+      "country_code": "be",
+      "year": 2026,
+      "month": 8,
+      "day": 1
+    },
+    {
+      "deelnemer_id": 2476307,
+      "kind": "relay",
+      "competition": "Brabantse Kampioenschappen voor Pupillen Teams",
+      "location": "Vught",
+      "country_code": null,
+      "year": 2025,
+      "month": 9,
+      "day": 13
+    }
+  ],
   "personal_bests": [
     {
       "event": "100m",
@@ -196,6 +223,10 @@ Maps a per-competition participant id (`deelnemer_id`) to the athlete's global i
 The parser refuses to answer if the page does not resolve to exactly one distinct athlete id, rather
 than picking one.
 
+This is the one-participant direction. A profile (`/mobile/athletes/profile/<id>`) carries the whole
+`participations` list the other way round, ~180 ids per request, so profile-first harvesting costs a
+few hundred calls where this route needs one per participant.
+
 ---
 
 ### Response format, caching and limits
@@ -222,6 +253,10 @@ than picking one.
 - `personal_bests[].performance` is a number **or `null`** when the profile page carries a
   placeholder mark (`0:h,0`, `h`, `DNS`); the raw cell text is kept in `display_performance` and one
   unreadable mark no longer fails the whole profile.
+- Profile `participations` are one entry per `deelnemer_id`, newest first. Relay teams the athlete ran
+  in are included with `kind: "relay"` and are **not** the athlete's own entry: never map a relay
+  `deelnemer_id` onto the athlete. `competition`/`location`/date can be `null` for a relay, because
+  the origin only renders the context of the competition block it loaded.
 - `competitions/results/<participant>` rows carry `event_id` next to `event_url`.
 - Registration text (`name`, `category`, `club_name`, `team_name`, `events`) is HTML-decoded, so an
   apostrophe arrives as `Bibi van 't Veld` instead of `Bibi van &#039;t Veld`.

@@ -161,6 +161,11 @@ pub async fn get_athlete_profile(athlete_id: u32) -> anyhow::Result<AthleteProfi
 ///
 /// The mobile endpoint provides richer data than the web profile, including
 /// wind speed, location, and country for each performance in the history.
+///
+/// The `do=get` page also carries the athlete's whole participation list — every
+/// `deelnemer_id` of every competition they entered, ~180 on a long career — which is the
+/// bulk direction of the identity mapping: one profile covers many participants, where
+/// [`get_athlete_by_participant`] covers exactly one.
 pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<MobileAthleteProfile> {
     // Fetch athlete name from the profile endpoint
     let name_url = format!(
@@ -168,7 +173,9 @@ pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<Mobil
         athlete_id
     );
     let name_body = send_request(&name_url).await?;
-    let name = models::athlete_profile_mobile::parse_name(Html::parse_fragment(&name_body))?;
+    let athlete_page = Html::parse_fragment(&name_body);
+    let name = models::athlete_profile_mobile::parse_name(athlete_page.clone())?;
+    let participations = models::athlete_profile_mobile::parse_participations(&athlete_page);
 
     // Fetch records (personal bests + history)
     let records_url = format!(
@@ -176,7 +183,12 @@ pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<Mobil
         athlete_id
     );
     let records_body = send_request(&records_url).await?;
-    models::athlete_profile_mobile::parse(Html::parse_fragment(&records_body), name)
+    models::athlete_profile_mobile::parse(
+        Html::parse_fragment(&records_body),
+        athlete_id,
+        name,
+        participations,
+    )
 }
 
 /// Map a per-competition participant id (`deelnemer_id`) to the global athlete id.
