@@ -32,7 +32,9 @@ competition they took part in — the bulk direction of the `deelnemer_id` → a
 - Per-event performance history with wind speed, location, country code, delta/progression
 - `participations`: every `deelnemer_id` of this athlete (newest first, each id once), with the
   competition, location, country code and date of the participation and a `kind` of
-  `individual` or `relay`
+  `individual` or `relay`. The competition is **display text**: the origin names a competition id
+  only for this athlete's last competition, so a row has none — use
+  `/mobile/competitions/resolve` with the name and the date to get one
 
 **Example response:**
 ```json
@@ -110,6 +112,39 @@ Search for competitions using the mobile API.
 A competition that spans several days is listed **once**, with `date_start` and `date_end`
 (`"2024-05-04"` / `"2024-05-05"`); `date_end` equals `date_start` for a single-day competition.
 `location` no longer carries the folded `Club members only` marketing prefix — use `club_only`.
+
+---
+
+#### `GET /mobile/competitions/resolve?name=<name>&date=<date>&country=<country>`
+
+Resolve the competition a harvested name + date refers to — the direction a `participations` row
+needs, since that row carries its competition as display text and no id.
+
+**Parameters:**
+- `name` — the competition name as the page printed it
+- `date` — one competition day (`YYYY-MM-DD`)
+- `country` — *(optional)* ISO2 country code, default `NL`
+
+**Response:**
+```json
+{
+  "name": "Reusel Meerkampen Loopdriekamp mei 2024",
+  "date": "2024-05-05",
+  "competition_id": 40330,
+  "matches": [
+    { "id": 40330, "name": "Reusel Meerkampen Loopdriekamp mei 2024", "date_start": "2024-05-04", "date_end": "2024-05-05", "...": "…" }
+  ]
+}
+```
+
+`competition_id` is `null` unless exactly one calendar entry carries that name on that day: names
+are shared, so the candidates come back in `matches` rather than a guess. Name comparison ignores
+case and repeated spaces, and a `date` inside a multi-day competition's range matches it. One
+calendar request per call. Worker route: the standalone `api` binary does not mount it.
+
+> Why not on the participation row itself: the profile page names a competition id only for the
+> athlete's **last** competition (measured: one distinct `event_id` link across 180 participations
+> of athlete 870565), so a per-row id would be filled on one row and `null` on the rest.
 
 ---
 

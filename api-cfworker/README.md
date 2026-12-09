@@ -123,6 +123,22 @@ Same parameters as above plus `country` (ISO-2, default `NL`). Same shape, no Tu
 the expensive route (up to ~235 KB and seconds of scraping for a year of competitions), which is
 exactly why it is cached for a day at the edge — see the cache table.
 
+`GET /mobile/competitions/resolve?name=[name]&date=[date]&[country]` — mobile family
+---
+`name`: the competition name as a participation printed it
+`date`: one competition day (`YYYY-MM-DD`)
+`country`: *optional* ISO-2 country code, default `NL`
+
+`{name, date, competition_id, matches}`: the calendar entries whose name equals `name` (case and
+repeated whitespace ignored) and whose `date_start`/`date_end` contain `date`. `competition_id` is
+the origin's id **only when exactly one entry matches** — two meetings can share a name, so an
+ambiguous name comes back as `null` with the candidates in `matches` instead of a guess. One
+calendar request per call, cached as a calendar window (a day already behind us is immutable).
+
+This exists because a participation row carries its competition as display text: the profile page
+names a competition id only for the athlete's *last* competition, so the id cannot come from
+there. See [`models::competition_lookup`](../atletiek-nu-api/src/models/competition_lookup.rs).
+
 `GET /mobile/competitions/detail/[id]` — mobile family
 ---
 `id`: a valid competition ID

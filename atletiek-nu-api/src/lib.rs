@@ -17,6 +17,7 @@ pub use crate::models::athlete_event_result::AthleteEventResults;
 use crate::models::athlete_list::AthleteList;
 pub use crate::models::athlete_profile_mobile::MobileAthleteProfile;
 pub use crate::models::competition_detail_mobile::MobileCompetitionDetail;
+pub use crate::models::competition_lookup::CompetitionLookup;
 pub use crate::models::competition_program_mobile::MobileCompetitionProgram;
 pub use crate::models::competitions_list_mobile::MobileCompetitionsList;
 pub use crate::models::event_results_mobile::{
@@ -230,6 +231,27 @@ pub async fn search_competitions_mobile(
     );
     let body = send_request(&url).await?;
     models::competitions_list_mobile::parse(Html::parse_fragment(&body))
+}
+
+/// Resolve a competition name + date to the origin's competition id.
+///
+/// This is the identity bridge a harvested participation needs: the profile page names a
+/// competition id only for the athlete's *last* competition (see
+/// [`crate::models::competition_lookup`]), so a client that stored 5 000 `deelnemer_id`s as
+/// display text can only turn them into crawl targets by asking which competition a name and a
+/// day refer to.
+///
+/// One calendar request for that single day, with the name as the origin's own search term, then
+/// an exact (case- and whitespace-insensitive) match on the returned entries.
+/// [`CompetitionLookup::competition_id`] is `None` unless exactly one competition matches — a
+/// name can be shared, and the caller decides what an ambiguous answer is worth.
+pub async fn resolve_competition(
+    country: &str,
+    name: &str,
+    date: NaiveDate,
+) -> anyhow::Result<CompetitionLookup> {
+    let entries = search_competitions_mobile(country, date, date, name).await?;
+    Ok(models::competition_lookup::lookup(&entries, name, &date.to_string()))
 }
 
 /// Fetch competition detail using the mobile endpoint (bypasses Cloudflare Turnstile).

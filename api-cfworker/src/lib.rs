@@ -502,6 +502,76 @@ async fn main(req: Request, env: Env, _ctx: Context) -> Result<Response> {
                 }
             }
         })
+        // Which competition is this harvested name + date? A participation row carries the
+        // competition as display text, and the profile page names an id only for the athlete's
+        // *last* competition (see `models::competition_lookup`), so identity coverage has to be
+        // resolved from the calendar, which pairs a name and a day with an id.
+        // `competition_id` is null unless exactly one competition matches: a shared name is the
+        // client's call, not the worker's.
+        .get_async("/mobile/competitions/resolve", |req, _ctx| async move {
+            let pairs = match query_pairs(&req) {
+                Ok(pairs) => pairs,
+                Err(e) => {
+                    console_error!("Error reading query string: {}", e);
+                    return error_response(
+                        500,
+                        ErrorKind::Internal.as_str(),
+                        "Internal error",
+                        None,
+                    );
+                }
+            };
+
+            let name = match pairs.get("name").map(|v| v.trim()) {
+                Some(name) if !name.is_empty() => name.to_string(),
+                _ => {
+                    return error_response(
+                        400,
+                        ErrorKind::InvalidInput.as_str(),
+                        "Missing name",
+                        None,
+                    );
+                }
+            };
+
+            let date = match pairs.get("date") {
+                Some(v) => match parse_naive_date(v) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return error_response(
+                            400,
+                            ErrorKind::InvalidInput.as_str(),
+                            "Malformed date",
+                            None,
+                        );
+                    }
+                },
+                None => {
+                    return error_response(
+                        400,
+                        ErrorKind::InvalidInput.as_str(),
+                        "Missing date",
+                        None,
+                    );
+                }
+            };
+
+            let country = pairs.get("country").map(|v| v.as_str()).unwrap_or("NL");
+
+            match atletiek_nu_api::resolve_competition(country, &name, date).await {
+                Ok(r) => cacheable_response(
+                    Response::from_json(&r)?,
+                    DataClass::Calendar,
+                    calendar_window_in_past(date),
+                    if_none_match(&req).as_deref(),
+                ),
+                Err(e) => {
+                    let msg = e.to_string();
+                    console_error!("Error resolving competition {:?} on {}: {}", name, date, msg);
+                    map_scraper_error(&msg)
+                }
+            }
+        })
         // The whole field of one event, with both ids per row. One discipline per request:
         // `onderdeel_id` is the id **this competition** filters on — it is not global, so
         // there is no name lookup; see the tables route below for how to discover it.
