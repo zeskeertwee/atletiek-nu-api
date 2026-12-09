@@ -10,10 +10,13 @@
 //! returns one result, so the profile payload stays without it.
 //!
 //! The mobile calendar is the source that does pair a name with an id, one entry per competition,
-//! so [`lookup`] matches a name and a day against it. The caller fetches that day **unfiltered**:
-//! the origin's own `search=` term is not a reliable filter — measured live, it returned nothing
-//! for `Reusel Meerkampen Loopdriekamp mei 2024` on a day whose calendar lists it. Matching is
-//! deliberately exact (case and whitespace insensitive) and
+//! so [`lookup`] matches a name and a day against it. Three measured rules govern how that
+//! calendar has to be asked for, and [`crate::resolve_competition`] applies all of them: the
+//! `search=` term is dropped (the origin returned nothing for `Reusel Meerkampen Loopdriekamp mei
+//! 2024` on days whose calendar lists it), the window is never empty (`startDate == endDate`
+//! answers zero entries), and it starts before the requested day (a competition appears under the
+//! day it **starts**, so `2024-05-05..2024-05-06` lists nothing although three meetings run on
+//! the 5th). Matching is deliberately exact (case and whitespace insensitive) and
 //! [`CompetitionLookup::competition_id`] is set only when a single entry matches: two meetings a
 //! week apart can share a name, and a wrong id would attribute one competition's entries to
 //! another.

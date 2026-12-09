@@ -32,6 +32,14 @@ pub use scraper;
 
 pub const GIT_VERSION: &str = git_version::git_version!();
 
+/// How far back `resolve_competition` looks for the competition a day belongs to.
+///
+/// The origin files a competition under the day it starts, so a meeting entered on its second or
+/// third day is only visible from a window that begins before it. A week covers every multi-day
+/// athletics meeting the calendar has shown so far, and a week of one country's calendar is a
+/// handful of entries.
+const RESOLVE_LOOKBACK_DAYS: i64 = 7;
+
 #[cfg(test)]
 mod tests;
 
@@ -241,11 +249,17 @@ pub async fn search_competitions_mobile(
 /// display text can only turn them into crawl targets by asking which competition a name and a
 /// day refer to.
 ///
-/// One calendar request for that single day, then an exact (case- and whitespace-insensitive)
-/// match on the returned entries. The day is fetched **unfiltered**: the origin's own `search=`
-/// term is not a reliable filter (measured live on `64580a7`, `search=Reusel Meerkampen
-/// Loopdriekamp mei 2024` returned nothing for a day whose unfiltered calendar lists that
-/// competition), and matching locally is what the tests cover.
+/// One calendar request around that day, then an exact (case- and whitespace-insensitive) match on
+/// the returned entries. Three measured rules shape the request, none of which a caller should
+/// have to know:
+///
+/// * the name is **not** sent as the origin's `search=` term — it dropped `Reusel Meerkampen
+///   Loopdriekamp mei 2024` on days whose calendar lists it;
+/// * the window is never empty: `startDate == endDate` returned nothing while
+///   `2024-05-04..2024-05-06` returned 40238, 40240 and 40330;
+/// * the origin files a competition under the day it **starts** — `2024-05-05..2024-05-06`
+///   answers nothing although those three run on the 5th — so the window looks a week back.
+///
 /// [`CompetitionLookup::competition_id`] is `None` unless exactly one competition matches — a
 /// name can be shared, and the caller decides what an ambiguous answer is worth.
 pub async fn resolve_competition(
@@ -253,7 +267,9 @@ pub async fn resolve_competition(
     name: &str,
     date: NaiveDate,
 ) -> anyhow::Result<CompetitionLookup> {
-    let entries = search_competitions_mobile(country, date, date, "").await?;
+    let start = date - chrono::Duration::days(RESOLVE_LOOKBACK_DAYS);
+    let end = date + chrono::Duration::days(1);
+    let entries = search_competitions_mobile(country, start, end, "").await?;
     Ok(models::competition_lookup::lookup(&entries, name, &date.to_string()))
 }
 
