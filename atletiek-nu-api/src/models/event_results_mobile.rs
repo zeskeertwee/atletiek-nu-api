@@ -17,8 +17,12 @@
 //! **The request must carry a browser User-Agent.** Without one the origin strips the
 //! mark text node out of every `div.result` and leaves only the wind and points
 //! footers, so the same page parses into 457 rows that are all `no_mark`.
-//! `crate::send_request` sends a Firefox UA, which is why the fetcher in this crate
-//! never sees that shape.
+//! `crate::send_request` sends a Firefox UA — but the origin intermittently serves that
+//! stripped shape anyway (measured: event 40430 → 777 rows, 0 marks, and the same bytes
+//! come back with the cache bypassed, so the render itself is degraded).
+//! [`EventResultsMobile::every_mark_stripped`] detects it, and
+//! [`crate::get_event_results_mobile`] answers it with exactly one no-cache refetch and
+//! then an error, rather than passing the stripped rows off as results.
 //!
 //! Markup, top to bottom:
 //!
@@ -155,6 +159,48 @@ pub struct EventResultsMobile {
     /// [`EventResultRow::section_id`], because places restart at 1 in every section of a
     /// payload that mixes them.
     pub rows: Vec<EventResultRow>,
+}
+
+impl EventResultsMobile {
+    /// Does this payload show the degraded render in which the origin strips the mark text
+    /// node out of every `div.result`?
+    ///
+    /// The origin intermittently serves the results page with every mark cell empty while
+    /// places and points are filled in (measured: event 40430 → 777 rows, 0 marks; the same
+    /// bytes come back with the cache bypassed, so the render itself is degraded, not a
+    /// cache tier). Passed off as results, such a payload files every athlete as `no_mark`.
+    ///
+    /// Two properties of the rows tell the degraded render apart from a legitimate no-mark
+    /// payload, and both must hold:
+    ///
+    /// * **No mark cell carries any text.** A mark — or a status word like `DNS`/`NM` — is
+    ///   text the origin rendered, so its presence on any row means the render is intact.
+    ///   The degraded render leaves only the wind and points footers, so
+    ///   [`EventResultRow::raw_result`] is `None` on every row. A legitimate `NM`/`DNS` row
+    ///   keeps its status text in the cell and therefore never triggers this.
+    /// * **Places and/or points are filled in.** A competition that has not published
+    ///   results yet has empty mark cells too, but no places and no points above zero
+    ///   either. The degraded render is the opposite: `div.position` and the points footer
+    ///   are rendered while every mark cell is empty.
+    ///
+    /// An empty row list is never degraded — there is nothing to strip.
+    pub fn every_mark_stripped(&self) -> bool {
+        if self.rows.is_empty() {
+            return false;
+        }
+
+        if self
+            .rows
+            .iter()
+            .any(|row| row.value.is_some() || row.raw_result.is_some())
+        {
+            return false;
+        }
+
+        self.rows
+            .iter()
+            .any(|row| row.position.is_some() || row.points.is_some_and(|points| points > 0))
+    }
 }
 
 /// One participant in one result table.
@@ -919,6 +965,10 @@ mod tests {
     /// two sections (women + men), one DNS.
     const FIXTURE_FILTERED: &str =
         include_str!("../../test-data/event_results_mobile_39688_onderdeel_12.html");
+    /// The same page in the degraded render: every mark text node stripped out of
+    /// `div.result` (wind and points footers stay), places and points filled in.
+    const FIXTURE_STRIPPED: &str =
+        include_str!("../../test-data/event_results_mobile_39688_onderdeel_12_stripped.html");
     const FIXTURE_ROW_DNS: &str =
         include_str!("../../test-data/event_results_mobile_row_dns.html");
     const FIXTURE_ROW_NM: &str = include_str!("../../test-data/event_results_mobile_row_nm.html");
@@ -1345,6 +1395,156 @@ mod tests {
         assert_eq!(row.position, None);
         assert_eq!(row.points, Some(0));
         assert_eq!(row.participant_id, Some(1762321));
+    }
+
+    #[test]
+    fn detects_a_payload_with_every_mark_stripped() {
+        let stripped = parse_fixture(FIXTURE_STRIPPED, 39688, Some(12)).unwrap();
+        let intact = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
+
+        // The degraded render is the same sheet with the mark text nodes removed: same
+        // rows, same places, same points, same wind — and not one mark cell with text.
+        assert_eq!(stripped.rows.len(), 43);
+        assert!(stripped
+            .rows
+            .iter()
+            .all(|row| row.raw_result.is_none() && row.value.is_none()));
+        assert!(stripped
+            .rows
+            .iter()
+            .all(|row| row.status == EventResultStatus::NoMark));
+
+        let positions: Vec<Option<u16>> = stripped.rows.iter().map(|row| row.position).collect();
+        let intact_positions: Vec<Option<u16>> =
+            intact.rows.iter().map(|row| row.position).collect();
+        assert_eq!(positions, intact_positions, "the places are still rendered");
+        assert!(positions.iter().any(|position| position.is_some()));
+
+        let points: Vec<Option<u32>> = stripped.rows.iter().map(|row| row.points).collect();
+        let intact_points: Vec<Option<u32>> = intact.rows.iter().map(|row| row.points).collect();
+        assert_eq!(points, intact_points, "the points footers are still rendered");
+        assert!(points.iter().any(|points| points.is_some_and(|p| p > 0)));
+
+        let ids: Vec<Option<u32>> = stripped
+            .rows
+            .iter()
+            .map(|row| row.participant_id)
+            .collect();
+        let intact_ids: Vec<Option<u32>> = intact
+            .rows
+            .iter()
+            .map(|row| row.participant_id)
+            .collect();
+        assert_eq!(ids, intact_ids);
+
+        assert!(stripped.every_mark_stripped());
+        assert!(!intact.every_mark_stripped());
+    }
+
+    #[test]
+    fn a_single_mark_anywhere_clears_the_payload() {
+        // One row with a mark among stripped rows: the render is intact, whatever the
+        // other cells look like.
+        let page = r#"
+            <div class="page-content page-event-startlist" data-event_id="39688">
+                <ul>
+                    <li data-deelnemer="1"><div class="position">1</div><div class="result"><div class="item-footer points">850 ptn</div></div></li>
+                    <li data-deelnemer="2"><div class="position">2</div><div class="result">12.11<div class="item-footer points">849 ptn</div></div></li>
+                    <li data-deelnemer="3"><div class="position">3</div><div class="result"><div class="item-footer points">848 ptn</div></div></li>
+                </ul>
+            </div>
+        "#;
+
+        let results = parse_fixture(page, 39688, None).unwrap();
+        assert_eq!(results.rows.len(), 3);
+        assert!(!results.every_mark_stripped());
+
+        // The intact fixture has 42 marks and a DNS: not degraded either.
+        let intact = parse_fixture(FIXTURE_FILTERED, 39688, Some(12)).unwrap();
+        assert!(!intact.every_mark_stripped());
+    }
+
+    #[test]
+    fn legitimate_no_mark_payloads_are_not_stripped() {
+        // A status word is text the origin rendered, so an NM or DNS row — alone or as a
+        // whole field — means the render is intact.
+        for fixture in [FIXTURE_ROW_NM, FIXTURE_ROW_DNS] {
+            let results = parse_fixture(fixture, 39688, None).unwrap();
+            assert!(
+                !results.every_mark_stripped(),
+                "a row that keeps its status text is not stripped"
+            );
+        }
+
+        let field_of_nm = format!(
+            "<div class=\"page-content page-event-startlist\" data-event_id=\"39688\"><ul>{0}{0}</ul></div>",
+            FIXTURE_ROW_NM
+        );
+        let results = parse_fixture(&field_of_nm, 39688, None).unwrap();
+        assert_eq!(results.rows.len(), 2);
+        assert!(
+            !results.every_mark_stripped(),
+            "a field event where nobody marked is legitimate"
+        );
+
+        let field_of_dns = format!(
+            "<div class=\"page-content page-event-startlist\" data-event_id=\"39688\"><ul>{0}{0}</ul></div>",
+            FIXTURE_ROW_DNS
+        );
+        let results = parse_fixture(&field_of_dns, 39688, None).unwrap();
+        assert!(!results.every_mark_stripped());
+
+        // An empty mark cell with no place and no points above zero is a competition that
+        // has not published results yet — not a stripped render.
+        let results = parse_fixture(FIXTURE_ROW_NO_MARK, 39688, None).unwrap();
+        assert!(!results.every_mark_stripped());
+
+        let not_published = r#"
+            <div class="page-content page-event-startlist" data-event_id="39688">
+                <ul>
+                    <li data-deelnemer="1"><div class="position"></div><div class="result"><div class="item-footer points">0 ptn</div></div></li>
+                    <li data-deelnemer="2"><div class="position"></div><div class="result"><div class="item-footer points">0 ptn</div></div></li>
+                </ul>
+            </div>
+        "#;
+        let results = parse_fixture(not_published, 39688, None).unwrap();
+        assert!(!results.every_mark_stripped());
+
+        // No rows at all: there is nothing to strip.
+        let empty = parse_fixture(
+            "<div class=\"page-content page-event-startlist\" data-event_id=\"39688\"></div>",
+            39688,
+            None,
+        )
+        .unwrap();
+        assert!(empty.rows.is_empty());
+        assert!(!empty.every_mark_stripped());
+    }
+
+    #[test]
+    fn filled_places_or_points_mark_the_payload_as_stripped() {
+        // Every cell empty, but the places are rendered (points all zero): degraded.
+        let places_only = r#"
+            <div class="page-content page-event-startlist" data-event_id="39688">
+                <ul>
+                    <li data-deelnemer="1"><div class="position">1</div><div class="result"><div class="item-footer points">0 ptn</div></div></li>
+                    <li data-deelnemer="2"><div class="position">2</div><div class="result"><div class="item-footer points">0 ptn</div></div></li>
+                </ul>
+            </div>
+        "#;
+        let results = parse_fixture(places_only, 39688, None).unwrap();
+        assert!(results.every_mark_stripped());
+
+        // Every cell empty and no places, but points above zero: degraded too.
+        let points_only = r#"
+            <div class="page-content page-event-startlist" data-event_id="39688">
+                <ul>
+                    <li data-deelnemer="1"><div class="position"></div><div class="result"><div class="item-footer points">850 ptn</div></div></li>
+                </ul>
+            </div>
+        "#;
+        let results = parse_fixture(points_only, 39688, None).unwrap();
+        assert!(results.every_mark_stripped());
     }
 
     #[test]

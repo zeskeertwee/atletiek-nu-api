@@ -26,7 +26,7 @@ pub use crate::models::event_results_mobile::{
 use crate::models::registrations_list::RegistrationsList;
 use crate::traits::CompetitionID;
 pub use chrono;
-use log::info;
+use log::{info, warn};
 use rand::RngCore;
 pub use scraper;
 
@@ -66,17 +66,34 @@ pub fn set_request_callback(
 }
 
 pub(crate) async fn send_request(url: &str) -> anyhow::Result<String> {
+    send_request_with_headers(url, &[]).await
+}
+
+/// [`send_request`] with extra headers on the outgoing request.
+///
+/// The only caller that needs this today is the no-cache refetch of a degraded results
+/// page in [`get_event_results_mobile`]: the origin intermittently serves that page with
+/// every mark cell stripped, and the refetch asks its cache tiers to re-render.
+pub(crate) async fn send_request_with_headers(
+    url: &str,
+    extra_headers: &[(&str, &str)],
+) -> anyhow::Result<String> {
     let client = ClientBuilder::new()
         //.danger_accept_invalid_certs(true)
         .build()?;
-    let req = client
+    let mut builder = client
         .get(url)
         // Without this header the sortData spans are gone so it needs to be here
         .header(
             "User-Agent",
             "Mozilla/5.0 (X11; Linux x86_64; rv:109.0) Gecko/20100101 Firefox/114.0",
-        )
-        .build()?;
+        );
+
+    for (name, value) in extra_headers {
+        builder = builder.header(*name, *value);
+    }
+
+    let req = builder.build()?;
 
     let id = REQUEST_COUNTER.fetch_add(1, Ordering::Relaxed);
 
@@ -299,6 +316,15 @@ pub async fn get_competition_program_mobile(event_id: u32) -> anyhow::Result<Mob
     models::competition_program_mobile::parse(Html::parse_fragment(&body))
 }
 
+/// The marker phrase [`get_event_results_mobile`] fails with when the origin keeps serving
+/// a results page with every mark cell stripped, even after the no-cache refetch.
+///
+/// The worker's `classify_upstream_error` (api-cfworker/src/http_util.rs) matches on this
+/// phrase to answer `502 upstream_error` with `Cache-Control: no-store`. That file is
+/// compiled standalone (std only) and cannot import this constant, so the two spellings
+/// must stay in sync.
+pub const MARKS_STRIPPED_MARKER: &str = "every mark stripped";
+
 /// Fetch the results of one competition event, optionally narrowed to one discipline.
 ///
 /// `athleteapp.php?page=event&do=results` renders the whole competition's result tables,
@@ -313,10 +339,13 @@ pub async fn get_competition_program_mobile(event_id: u32) -> anyhow::Result<Mob
 /// not have at all — it stays `None` rather than being fabricated, so linking an athlete
 /// is one `get_athlete_by_participant` call per participant.
 ///
-/// The mark cells are only filled in when the request carries a browser User-Agent;
-/// without one the origin serves the same shape with the marks stripped out. `send_request`
-/// always sends one, so a payload of nothing but `no_mark` rows means the competition
-/// really has no results yet.
+/// A payload whose every mark cell is empty while places/points are filled is the origin's
+/// degraded render, not a result sheet: it is retried exactly once with
+/// `Cache-Control: no-cache` and then refused with an error carrying
+/// [`MARKS_STRIPPED_MARKER`]. A payload of no-mark rows that keeps its status text
+/// (`NM`/`DNS`) or has neither places nor points is legitimate — a field event where
+/// nobody marked, or a competition that has not published results yet — and is returned
+/// as-is.
 pub async fn get_event_results_mobile(
     event_id: u32,
     onderdeel_id: Option<u32>,
@@ -330,7 +359,45 @@ pub async fn get_event_results_mobile(
         url.push_str(&format!("&onderdeel_id={}", onderdeel_id));
     }
 
-    let body = send_request(&url).await?;
+    let results = fetch_event_results(&url, event_id, onderdeel_id, &[]).await?;
+
+    if !results.every_mark_stripped() {
+        return Ok(results);
+    }
+
+    // Degraded render: places and points filled in, not one mark cell with text in it.
+    // Refetch exactly once, asking every cache tier for a fresh render; a refetch that
+    // comes back stripped too is an upstream failure, not a result sheet.
+    warn!(
+        "the results page for event_id {} arrived with every mark cell empty while places/points are filled; refetching once with Cache-Control: no-cache",
+        event_id
+    );
+
+    let results =
+        fetch_event_results(&url, event_id, onderdeel_id, &[("Cache-Control", "no-cache")])
+            .await?;
+
+    if results.every_mark_stripped() {
+        anyhow::bail!(
+            "athletics.app served the results for event_id {} with {} on the first request and on a no-cache refetch: refusing to pass off {} rows without a single mark as results",
+            event_id,
+            MARKS_STRIPPED_MARKER,
+            results.rows.len()
+        );
+    }
+
+    Ok(results)
+}
+
+/// One fetch + parse of the results page, with optional extra request headers (the no-cache
+/// refetch of a degraded payload).
+async fn fetch_event_results(
+    url: &str,
+    event_id: u32,
+    onderdeel_id: Option<u32>,
+    extra_headers: &[(&str, &str)],
+) -> anyhow::Result<EventResultsMobile> {
+    let body = send_request_with_headers(url, extra_headers).await?;
     models::event_results_mobile::parse(Html::parse_fragment(&body), event_id, onderdeel_id)
 }
 

@@ -64,8 +64,15 @@ fn error_response(
 
 /// Map a scraper failure onto a structured error: an anti-bot challenge becomes
 /// `503 upstream_blocked` + `Retry-After: 300`, a Cloudflare `error code: 1102` becomes
-/// `500 internal` with `retry_after: 60`, and every other scraping/parse failure becomes
-/// `500 upstream_error`.
+/// `500 internal` with `retry_after: 60`, a results page that kept arriving with every mark
+/// stripped — even after the scraper's single no-cache refetch — becomes `502 upstream_error`
+/// (so a client can tell "degraded upstream, retry later" apart from a plain parse failure),
+/// and every other scraping/parse failure becomes `500 upstream_error`.
+///
+/// Every error goes through [`error_response`], which sets `Cache-Control: no-store`, and
+/// `main` only writes 2xx responses to `caches.default` (`cacheable_response` passes non-2xx
+/// through untouched), so the 502 is never stored — the next request re-asks the origin
+/// instead of being served a cached failure.
 fn map_scraper_error(msg: &str) -> Result<Response> {
     let failure = http_util::classify_upstream_error(msg);
     console_error!(
