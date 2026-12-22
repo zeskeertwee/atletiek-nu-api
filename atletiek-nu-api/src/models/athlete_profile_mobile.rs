@@ -45,6 +45,8 @@ const SELECTOR_EVENT_NAME: &str = "#event_naam";
 pub struct MobileAthleteProfile {
     pub athlete_id: u32,
     pub name: String,
+    /// The athlete's club, or `null` when the profile page lists no `Club` row.
+    pub club: Option<String>,
     pub personal_bests: Vec<MobilePersonalBest>,
     /// Every participation of this athlete that the profile page lists, newest first.
     pub participations: Vec<MobileParticipation>,
@@ -267,6 +269,18 @@ fn parse_li(li: &scraper::ElementRef) -> Option<ParsedLi> {
         .map(|c| c.contains("notThatImportant"))
         .unwrap_or(false);
 
+    // The origin prints only a year for some old performances (`1998` instead of
+    // `12/09/2015`), and a row can lack a date altogether. Such a row is skipped, the
+    // same way `parse_participations` skips options without a `deelnemer_id`: one
+    // malformed row must not take down the whole profile route.
+    let date = match NaiveDate::parse_from_str(&date_str, "%d/%m/%Y") {
+        Ok(date) => date,
+        Err(_) => {
+            trace!("skipping result row with unparseable date: {:?}", date_str);
+            return None;
+        }
+    };
+
     Some(ParsedLi {
         event_name,
         performance: perf_text,
@@ -275,7 +289,7 @@ fn parse_li(li: &scraper::ElementRef) -> Option<ParsedLi> {
         hand_measured,
         location,
         country_code,
-        date: NaiveDate::parse_from_str(&date_str, "%d/%m/%Y").unwrap(),
+        date,
         not_important,
         indoor,
         attribute,
@@ -309,46 +323,50 @@ fn parse_history_tab(tab: &scraper::ElementRef) -> Vec<PerformanceHistoryEntry> 
 
 /// Parse the mobile athlete records page.
 ///
-/// `athlete_id`, `name` and `participations` come from the `do=get` page of the same profile
-/// (see [`parse_name`] and [`parse_participations`]); they are passed in so this parser only
-/// reads the records page.
+/// `athlete_id`, `name`, `club` and `participations` come from the `do=get` page of the same
+/// profile (see [`parse_name`], [`crate::components::club`] and [`parse_participations`]);
+/// they are passed in so this parser only reads the records page.
+///
+/// The personal-bests block is parsed at the same strictness level as the participation
+/// list: rows whose markup is malformed (e.g. a date that is only a year) are skipped and a
+/// missing bests block defaults to an empty list, so the profile — participations included —
+/// is still returned when the records page is partially broken.
 pub fn parse(
     html: Html,
     athlete_id: u32,
     name: String,
+    club: Option<String>,
     participations: Vec<MobileParticipation>,
 ) -> anyhow::Result<MobileAthleteProfile> {
     let list_sel = Selector::parse("div.list-athlete-results").unwrap();
     let li_sel = Selector::parse("ul > li").unwrap();
     let tab_sel = Selector::parse("div.tabs.graphTabs > div[id^='tab-eventgraph-']").unwrap();
 
-    // First div.list-athlete-results contains the PR list
-    let pr_container = html
-        .select(&list_sel)
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("no div.list-athlete-results found"))?;
-
     let mut personal_bests = Vec::new();
 
-    for li in pr_container.select(&li_sel) {
-        if li.value().attr("class").map(|c| c.contains("list-header")).unwrap_or(false) {
-            continue;
-        }
-        if let Some(parsed) = parse_li(&li) {
-            personal_bests.push(MobilePersonalBest {
-                event: parsed.event_name,
-                performance: parsed.performance,
-                performance_value: parsed.performance_value,
-                wind_speed: parsed.wind_speed,
-                hand_measured: parsed.hand_measured,
-                location: parsed.location,
-                country_code: parsed.country_code,
-                date: parsed.date,
-                not_important: parsed.not_important,
-                indoor: parsed.indoor,
-                attribute: parsed.attribute,
-                history: Vec::new(),
-            });
+    // First div.list-athlete-results contains the PR list. When the records page does not
+    // render the block at all, the bests default to empty rather than failing the route.
+    if let Some(pr_container) = html.select(&list_sel).next() {
+        for li in pr_container.select(&li_sel) {
+            if li.value().attr("class").map(|c| c.contains("list-header")).unwrap_or(false) {
+                continue;
+            }
+            if let Some(parsed) = parse_li(&li) {
+                personal_bests.push(MobilePersonalBest {
+                    event: parsed.event_name,
+                    performance: parsed.performance,
+                    performance_value: parsed.performance_value,
+                    wind_speed: parsed.wind_speed,
+                    hand_measured: parsed.hand_measured,
+                    location: parsed.location,
+                    country_code: parsed.country_code,
+                    date: parsed.date,
+                    not_important: parsed.not_important,
+                    indoor: parsed.indoor,
+                    attribute: parsed.attribute,
+                    history: Vec::new(),
+                });
+            }
         }
     }
 
@@ -404,6 +422,7 @@ pub fn parse(
     Ok(MobileAthleteProfile {
         athlete_id,
         name,
+        club,
         personal_bests,
         participations,
     })
@@ -706,9 +725,14 @@ mod tests {
     /// (146 350 bytes), the page that lists an athlete's participations.
     const ATHLETE_PAGE_870565: &str = include_str!("../../test-data/athlete_page_870565.html");
 
-    /// Minimal records page: the participation list does not come from here, so this only has
-    /// to satisfy `parse`'s requirement that a personal-best list exists.
+    /// Minimal records page with an empty personal-best list: the participation list does not
+    /// come from the records page, so an empty bests block is all `parse` needs here.
     const EMPTY_RECORDS_PAGE: &str = r#"<div class="list-athlete-results"><ul></ul></div>"#;
+
+    /// Records page whose bests block is malformed: some rows carry only a year as their
+    /// date, like the live page of athlete 873878 that used to fail the whole route.
+    const MALFORMED_BESTS_PAGE: &str =
+        include_str!("../../test-data/athlete_records_malformed_bests.html");
 
     fn athlete_page() -> Html {
         Html::parse_fragment(ATHLETE_PAGE_870565)
@@ -841,12 +865,14 @@ mod tests {
     fn profile_payload_carries_the_participation_list() {
         let athlete_page = athlete_page();
         let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
         let participations = parse_participations(&athlete_page);
 
         let profile = parse(
             Html::parse_fragment(EMPTY_RECORDS_PAGE),
             870565,
             name,
+            club,
             participations,
         )
         .unwrap();
@@ -858,11 +884,98 @@ mod tests {
 
         let json: Value = serde_json::to_value(&profile).unwrap();
         assert_eq!(json["athlete_id"], json!(870565));
+        assert_eq!(json["club"], json!("Phanos"));
         assert_eq!(json["participations"].as_array().unwrap().len(), 180);
         assert_eq!(json["participations"][0]["kind"], json!("individual"));
         assert_eq!(json["participations"][0]["deelnemer_id"], json!(2789025));
         assert_eq!(json["participations"][0]["month"], json!(8));
         assert_eq!(json["participations"][0]["country_code"], json!("be"));
+    }
+
+    #[test]
+    fn malformed_bests_rows_are_skipped() {
+        let profile = parse(
+            Html::parse_fragment(MALFORMED_BESTS_PAGE),
+            873878,
+            "Some Athlete".to_string(),
+            None,
+            Vec::new(),
+        )
+        .unwrap();
+
+        // The year-only row (`1998`) is skipped; the well-formed row survives.
+        assert_eq!(profile.personal_bests.len(), 1, "{:?}", profile.personal_bests);
+        let best = &profile.personal_bests[0];
+        assert_eq!(best.event, "100 metres");
+        assert_eq!(best.performance, "15.22");
+        assert_eq!(best.date, NaiveDate::from_ymd_opt(2015, 9, 12).unwrap());
+        assert_eq!(best.location, "Soest");
+        assert_eq!(best.country_code, "nl");
+        assert_eq!(best.wind_speed, Some(0.5));
+
+        // The history tab repeats the malformed row; it is skipped there too.
+        assert_eq!(best.history.len(), 1, "{:?}", best.history);
+        assert_eq!(best.history[0].performance, "15.22");
+        assert_eq!(
+            best.history[0].date,
+            NaiveDate::from_ymd_opt(2015, 9, 12).unwrap()
+        );
+    }
+
+    #[test]
+    fn malformed_bests_block_still_yields_participations() {
+        // The issue scenario: the records page of one athlete is malformed, and the
+        // profile route must still answer with the participation list from the `do=get`
+        // page instead of failing.
+        let athlete_page = athlete_page();
+        let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
+        let participations = parse_participations(&athlete_page);
+
+        let profile = parse(
+            Html::parse_fragment(MALFORMED_BESTS_PAGE),
+            873878,
+            name,
+            club,
+            participations,
+        )
+        .unwrap();
+
+        assert_eq!(profile.participations.len(), 180);
+        assert_eq!(profile.personal_bests.len(), 1);
+    }
+
+    #[test]
+    fn missing_bests_block_defaults_to_empty() {
+        // A records page that does not render the bests block at all must not fail the
+        // route either: the bests default to empty and the participations are returned.
+        let athlete_page = athlete_page();
+        let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
+        let participations = parse_participations(&athlete_page);
+
+        let profile = parse(
+            Html::parse_fragment("<div class=\"page-content\">no results here</div>"),
+            873878,
+            name,
+            club,
+            participations,
+        )
+        .unwrap();
+
+        assert!(profile.personal_bests.is_empty());
+        assert_eq!(profile.participations.len(), 180);
+    }
+
+    #[test]
+    fn profile_page_carries_the_athletes_club() {
+        // The fixture carries two club-like values: the athlete-level `Club` rows
+        // ("Phanos", in the summary block and the bio tab) and the `Vereniging` row of the
+        // rendered competition block ("AV Generaal Michaelis"), which is the club for that
+        // one participation. Only the athlete-level club may be reported.
+        let club = crate::components::club::parse(&athlete_page());
+
+        assert_eq!(club.as_deref(), Some("Phanos"));
     }
 
     #[test]
