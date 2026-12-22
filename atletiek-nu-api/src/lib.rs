@@ -409,8 +409,8 @@ async fn fetch_event_results(
 /// This is the discovery call for the ids [`get_event_results_mobile`] filters on. They are
 /// scoped to one competition and the origin prints them nowhere else — not in the program,
 /// not in the detail payload — so a client reads them here once and then asks for the field
-/// it wants. A competition that has not opened its startlists yet answers with an error
-/// saying so.
+/// it wants. A competition that has not opened its startlists yet is not an error: it
+/// answers with an empty `tables` list, which the worker serves as a normal, cacheable 200.
 pub async fn get_event_results_tables_mobile(event_id: u32) -> anyhow::Result<ResultTables> {
     let url = format!(
         "https://www.athletics.app/athleteapp.php?page=event&do=results&event_id={}&language=en_GB&version=1.16",

@@ -43,9 +43,11 @@
 //! a filtered page it names the section alone (`"U20/U18 Vrouwen"`), while on an
 //! unfiltered page it repeats the discipline behind a separator
 //! (`"U20/U18 Vrouwen · 100 metres"`), and only the part behind the last separator is the
-//! discipline. The section keeps the header line whole; stripping the discipline out of it
-//! is what `discipline_from_header` does for the `discipline` output, which is therefore
-//! `None` whenever the page does not print a discipline.
+//! discipline. A tail that names a *round* instead (`"Senioren Mannen · Final"`,
+//! `"… · Heat 2"`) is not a discipline either. The section keeps the header line whole;
+//! stripping the discipline out of it is what `discipline_from_header` does for the
+//! `discipline` output, which is therefore `None` whenever the page does not print a
+//! discipline.
 //!
 //! A row holds `div.position` (empty for every row that did not finish), `div.result`
 //! (the mark as its *leading text node*, followed by `div.item-footer` = wind and
@@ -136,6 +138,36 @@ const REGEX_WIND: &str = r"([+-]?\d+(?:[.,]\d+)?)";
 /// Separators the origin may put between the section name and the discipline name.
 const DISCIPLINE_SEPARATORS: [char; 3] = ['·', '•', '|'];
 
+/// Words that name a *round* of a discipline rather than the discipline itself. The
+/// origin prints them in the section header where an unfiltered page would print the
+/// discipline (`"Senioren Mannen · Final"`), and a client that joined tables on the
+/// resulting `discipline` string would file every round of every discipline under one
+/// name. Matched case-insensitively against the whole header tail, in the languages the
+/// origin mixes; see [`is_round_name`].
+const ROUND_WORDS: &[&str] = &[
+    // English
+    "final",
+    "semi-final",
+    "semifinal",
+    "semi final",
+    "quarter-final",
+    "quarterfinal",
+    "quarter final",
+    "heat",
+    "qualification",
+    "repechage",
+    "round",
+    // Dutch
+    "finale",
+    "halve finale",
+    "kwartfinale",
+    "serie",
+    "series",
+    "kwalificatie",
+    "herkansing",
+    "ronde",
+];
+
 /// The crate's old parsers leaked these as results. Anything negative or at least this
 /// large is treated as "no value", never as a measurement.
 const SENTINEL_THRESHOLD: f32 = 9_999_996.0;
@@ -150,9 +182,9 @@ pub struct EventResultsMobile {
     /// of being passed off as one discipline.
     pub onderdeel_id: Option<u32>,
     /// The best discipline label the page offers: the header's own wording on an
-    /// unfiltered page, and `None` when the headers name only sections (a filtered page
-    /// does, and so does a payload that mixes disciplines). The origin prints no
-    /// discipline id→name mapping, so this column is the only source.
+    /// unfiltered page, and `None` when the headers name only sections or rounds (a
+    /// filtered page does, and so does a payload that mixes disciplines). The origin
+    /// prints no discipline id→name mapping, so this column is the only source.
     pub discipline: Option<String>,
     /// The rows in document order: section by section, list by list, top to bottom.
     /// Every row names the section it came from in [`EventResultRow::section`] and
@@ -379,12 +411,20 @@ pub struct ResultTable {
     pub section_id: Option<u32>,
     /// The section as its header prints it, whole line as always (`"U20/U18 Vrouwen"`).
     pub section: Option<String>,
-    /// The discipline when the header prints one (`"U20/U18 Vrouwen · 100 metres"` gives
-    /// `"100 metres"`); `None` when the header names only the section.
+    /// The discipline as the section header prints it (`"U20/U18 Vrouwen · 100 metres"`
+    /// gives `"100 metres"`). **Display text only**: the origin prints no id→name mapping
+    /// and this wording is free text, so clients must key on
+    /// [`ResultTable::onderdeel_id`] — which is competition-scoped — and never join on
+    /// this string. `None`, and omitted from the serialized payload, when the header
+    /// names only the section (a filtered page does) or names a *round* rather than a
+    /// discipline (`"Senioren Mannen · Final"`, `"… · Heat 2"`): a round says which race
+    /// the table is, not which discipline it belongs to.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub discipline: Option<String>,
 }
 
-/// Every result table a competition has, in document order.
+/// Every result table a competition has, in document order. Empty when the competition has
+/// published no startlists or results yet — a normal state, not an error.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultTables {
     /// The competition the tables belong to, as requested and as `data-event_id` confirms.
@@ -397,12 +437,21 @@ pub struct ResultTables {
 ///
 /// This is how a client learns the ids. The program and the detail payloads do not print
 /// them, they are scoped to one competition, and the only place they appear is this table
-/// markup — `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`. A competition
-/// that has published no startlists yet has no tables, and then there is nothing to list.
+/// markup — `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`.
+///
+/// A competition that has published no startlists or results yet is a normal state, not a
+/// fault: the origin answers the results page shell — the
+/// `div.page-content.page-event-startlist` wrapper with its `data-event_id` — without a
+/// single table, and this parser returns an empty `tables` list for it, exactly like
+/// [`parse`] returns an empty `rows` list for a sheet without rows. Only a page that has
+/// *neither* the wrapper *nor* a table is refused: that is not a results page at all (an
+/// origin error page, a wrong URL), and answering "no tables" for it would hide a real
+/// failure behind a normal-looking empty payload.
 pub fn parse_tables(html: Html, event_id: u32) -> anyhow::Result<ResultTables> {
     let markup = Markup::new();
 
-    if let Some(page) = html.select(&markup.page).next() {
+    let page = html.select(&markup.page).next();
+    if let Some(page) = page {
         verify_event_id(page, event_id)?;
     }
 
@@ -470,11 +519,14 @@ pub fn parse_tables(html: Html, event_id: u32) -> anyhow::Result<ResultTables> {
         }
     }
 
-    if tables.is_empty() {
+    // No tables is an error only when the page is not a results page at all. A results
+    // page without tables is a competition that has published nothing yet, and that is a
+    // normal empty answer — the worker serves it as a cacheable 200, not a 500.
+    if tables.is_empty() && page.is_none() {
         bail!(
-            "no result table found for event_id {}: the page has no \
-             div.startlist-athlete-list, so the competition has published no startlists or \
-             results yet",
+            "no result table found for event_id {}: the page has neither a \
+             div.page-content.page-event-startlist wrapper nor any div.startlist-athlete-list, \
+             so it is not a results page",
             event_id
         );
     }
@@ -863,16 +915,58 @@ fn unit_from_discipline(discipline: &str) -> Option<&'static str> {
 /// Only the part behind the last separator of a section header names the discipline:
 /// `"U20/U18 Vrouwen · 100 metres"` gives `Some("100 metres")`, while the filtered page's
 /// `"U20/U18 Vrouwen"` gives `None` — that is a section name, not a discipline.
+///
+/// A tail that names a *round* rather than a discipline gives `None` as well
+/// (`"Senioren Mannen · Final"`, `"… · Heat 2"`): the page prints no discipline there,
+/// and passing the round word on as `discipline` would invite clients to join tables on
+/// it. See [`is_round_name`].
 fn discipline_from_header(header: &str) -> Option<String> {
     let (_, discipline) =
         header.rsplit_once(|character| DISCIPLINE_SEPARATORS.contains(&character))?;
     let discipline = normalize_whitespace(discipline);
 
-    if discipline.is_empty() {
+    if discipline.is_empty() || is_round_name(&discipline) {
         None
     } else {
         Some(discipline)
     }
+}
+
+/// Does this header tail name a round rather than a discipline?
+///
+/// Exact match against [`ROUND_WORDS`] first (`"Final"`, `"Halve finale"`), then the
+/// numbered and lettered variants the origin prints for heats and series (`"Heat 2"`,
+/// `"Serie 1"`, `"Final A"`): trailing tokens that are a bare number or a single letter
+/// are stripped and the remainder is matched again. A real discipline name never reduces
+/// to a round word that way — `"60 meter sessie 2"` strips to `"60 meter sessie"`, which
+/// is not on the list — so the check stays conservative: a false negative keeps a display
+/// string, a false positive would hide one.
+fn is_round_name(label: &str) -> bool {
+    let label = label.to_lowercase();
+    let label = label.trim().trim_end_matches('.').trim_end();
+
+    if ROUND_WORDS.contains(&label) {
+        return true;
+    }
+
+    let mut rest = label;
+
+    while let Some((head, tail)) = rest.rsplit_once(' ') {
+        let numbered = !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit());
+        let lettered = tail.len() == 1 && tail.chars().all(|c| c.is_ascii_alphabetic());
+
+        if !numbered && !lettered {
+            return false;
+        }
+
+        if ROUND_WORDS.contains(&head) {
+            return true;
+        }
+
+        rest = head;
+    }
+
+    false
 }
 
 /// Verifies the page belongs to the requested competition. A page without
@@ -976,6 +1070,15 @@ mod tests {
         include_str!("../../test-data/event_results_mobile_row_no_mark.html");
     const FIXTURE_ROW_LONG_JUMP: &str =
         include_str!("../../test-data/event_results_mobile_row_long_jump.html");
+    /// `GET ...do=results&event_id=40223` while the competition has published no startlists
+    /// or results yet: the page shell with its `data-event_id`, but no section and no table.
+    const FIXTURE_TABLES_EMPTY: &str =
+        include_str!("../../test-data/event_results_mobile_tables_40223_empty.html");
+    /// `GET ...do=results&event_id=39929` with published tables: six section headers name a
+    /// round behind the separator (`"… · Final"`, `"… · Heat 2"`, `"… · Serie 1"`), two
+    /// print a real discipline (`"… · 100 meter"`, `"… · Hoogspringen"`).
+    const FIXTURE_TABLES_ROUNDS: &str =
+        include_str!("../../test-data/event_results_mobile_tables_39929_rounds.html");
 
     fn parse_fixture(
         html: &str,
@@ -1064,18 +1167,103 @@ mod tests {
     }
 
     #[test]
-    fn a_competition_without_tables_says_so() {
-        let page = r#"<div class="page-content page-event-startlist" data-event_id="40017"></div>"#;
+    fn a_competition_without_published_tables_lists_an_empty_table_list() {
+        // Vikunja issue #9: "nothing published yet" is a normal state of a competition,
+        // not a server fault — the parser answers an empty list, which the worker serves
+        // as a cacheable 200 instead of a 500 that clients would retry.
+        let tables = parse_tables(Html::parse_fragment(FIXTURE_TABLES_EMPTY), 40223).unwrap();
 
-        let error = parse_tables(Html::parse_fragment(page), 40017)
-            .unwrap_err()
-            .to_string();
+        assert_eq!(tables.event_id, 40223);
+        assert!(tables.tables.is_empty(), "{:?}", tables.tables);
+
+        // The wire shape the route then serves: `{"event_id":40223,"tables":[]}`.
+        let json = serde_json::to_string(&tables).unwrap();
+        assert_eq!(json, r#"{"event_id":40223,"tables":[]}"#);
+
+        // The same shape without the navbar and the "Nothing found" list around it.
+        let bare = r#"<div class="page-content page-event-startlist" data-event_id="40017"></div>"#;
+        let tables = parse_tables(Html::parse_fragment(bare), 40017).unwrap();
+        assert_eq!(tables.event_id, 40017);
+        assert!(tables.tables.is_empty());
+    }
+
+    #[test]
+    fn a_page_that_is_no_results_page_at_all_is_still_refused() {
+        // Neither the page wrapper nor a table means the origin did not answer a results
+        // page (an error page, a wrong URL). That must not be passed off as "this
+        // competition simply has no tables yet".
+        let error = parse_tables(
+            Html::parse_fragment("<html><body><p>Nothing here</p></body></html>"),
+            40223,
+        )
+        .unwrap_err()
+        .to_string();
 
         assert!(
-            error.contains("published no startlists"),
+            error.contains("no result table"),
             "unexpected error: {}",
             error
         );
+        assert!(error.contains("40223"), "unexpected error: {}", error);
+        assert!(
+            error.contains("not a results page"),
+            "unexpected error: {}",
+            error
+        );
+    }
+
+    #[test]
+    fn a_round_header_is_not_a_discipline() {
+        // Vikunja issue #10: on 39929 every table's discipline came out as "Final", taken
+        // from a "... · Final" section header. A round names the race, not the discipline,
+        // so those tables carry no discipline; clients key on onderdeel_id anyway.
+        let tables = parse_tables(Html::parse_fragment(FIXTURE_TABLES_ROUNDS), 39929).unwrap();
+
+        assert_eq!(tables.event_id, 39929);
+        assert_eq!(tables.tables.len(), 8, "{:?}", tables.tables);
+
+        // The six round headers: Final ×2, Semi-final, Heat 2, Halve finale, Serie 1.
+        let rounds: Vec<&ResultTable> = tables
+            .tables
+            .iter()
+            .filter(|table| table.discipline.is_none())
+            .collect();
+        assert_eq!(rounds.len(), 6, "{:?}", tables.tables);
+
+        // The section keeps the header line whole — only the discipline tail is dropped —
+        // and the ids are untouched.
+        assert_eq!(
+            tables.tables[0].section.as_deref(),
+            Some("Senioren Mannen · Final")
+        );
+        assert_eq!(tables.tables[0].section_id, Some(391001));
+        assert_eq!(tables.tables[0].onderdeel_id, 5001);
+        assert_eq!(
+            tables.tables[3].section.as_deref(),
+            Some("Vrouwen U20 · Heat 2")
+        );
+
+        // The two real discipline headers are unchanged.
+        assert_eq!(tables.tables[4].discipline.as_deref(), Some("100 meter"));
+        assert_eq!(tables.tables[5].discipline.as_deref(), Some("Hoogspringen"));
+
+        // The wire shape: `discipline` is omitted when None, present when Some.
+        let json = serde_json::to_value(&tables).unwrap();
+        let entries = json["tables"].as_array().unwrap();
+        assert_eq!(entries.len(), 8);
+
+        for entry in entries.iter().take(4) {
+            assert!(
+                entry.get("discipline").is_none(),
+                "round header must omit the key: {}",
+                entry
+            );
+        }
+
+        assert!(entries[6].get("discipline").is_none(), "{}", entries[6]);
+        assert!(entries[7].get("discipline").is_none(), "{}", entries[7]);
+        assert_eq!(entries[4]["discipline"].as_str(), Some("100 meter"));
+        assert_eq!(entries[5]["discipline"].as_str(), Some("Hoogspringen"));
     }
 
     #[test]
@@ -1639,6 +1827,102 @@ mod tests {
             discipline_from_header("U20/U18 Mannen · 400 metres hurdles (91cm)").as_deref(),
             Some("400 metres hurdles (91cm)")
         );
+    }
+
+    #[test]
+    fn a_round_name_in_the_header_is_not_a_discipline() {
+        // What 39929 prints where an unfiltered page would print the discipline.
+        for header in [
+            "Senioren Mannen · Final",
+            "Senioren Vrouwen · Final",
+            "Mannen U20 · Semi-final",
+            "Vrouwen U20 · Heat 2",
+            "Senioren Mannen · Halve finale",
+            "Senioren Vrouwen · Serie 1",
+            "Mannen · Qualification",
+            "Vrouwen · Quarter-final",
+            "Mannen · Repechage",
+            "Mannen · Finale",
+            "Mannen · Heat",
+        ] {
+            assert_eq!(
+                discipline_from_header(header),
+                None,
+                "header {header:?} names a round, not a discipline"
+            );
+        }
+
+        // The round words themselves, in both languages, with the numbered and lettered
+        // variants the origin prints for heats and series.
+        for label in [
+            "Final",
+            "final",
+            "Final.",
+            "Finale",
+            "Semi-final",
+            "semifinal",
+            "Halve finale",
+            "Kwartfinale",
+            "Heat",
+            "Heat 2",
+            "Serie 1",
+            "Series",
+            "Final A",
+            "Ronde 3",
+            "Qualification",
+            "Kwalificatie 2",
+            "Quarter-final",
+            "Repechage",
+            "Herkansing",
+        ] {
+            assert!(is_round_name(label), "{label:?} is a round name");
+        }
+
+        // Real discipline names are never rounds — even when they end in a number, which
+        // the stripping rule must not turn into a false positive.
+        for label in [
+            "100 metres",
+            "100 meter",
+            "60 meter sessie 2",
+            "Long jump",
+            "Hoogspringen",
+            "4 x 100 metres relay",
+            "Meerkamp",
+            "Shot put (4kg)",
+            "110 meter horden",
+        ] {
+            assert!(!is_round_name(label), "{label:?} is a discipline, not a round");
+            assert_eq!(
+                discipline_from_header(&format!("Sectie · {label}")).as_deref(),
+                Some(label),
+                "header tail {label:?} stays a discipline"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sheet_whose_headers_name_only_rounds_has_no_discipline() {
+        // The same header split feeds the rows payload: an unfiltered page whose headers
+        // all name a round offers no discipline label, so `discipline` stays None instead
+        // of reporting the round word, and no row takes a unit from it.
+        let html = format!(
+            "<div class=\"page-content page-event-startlist\" data-event_id=\"39929\">\
+             <div class='startlist-sectie' data-chip='rl391001'>\
+             <div class='startgroep-kop'><span>Senioren Mannen · Final</span></div>\
+             <div class=\"list startlist-athlete-list startlist-athlete-list_39929_391001_5001\">\
+             <ul>{}</ul></div></div></div>",
+            FIXTURE_ROW_LONG_JUMP
+        );
+        let results = parse_fixture(&html, 39929, None).unwrap();
+
+        assert_eq!(results.discipline, None, "a round is not a discipline label");
+        assert_eq!(results.rows.len(), 1);
+        // The section output keeps the header line whole, round included.
+        assert_eq!(
+            results.rows[0].section.as_deref(),
+            Some("Senioren Mannen · Final")
+        );
+        assert_eq!(results.rows[0].unit, None);
     }
 
     #[test]

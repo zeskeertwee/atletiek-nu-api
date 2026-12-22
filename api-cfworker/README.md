@@ -202,12 +202,17 @@ the id that filters it and the section it belongs to:
   the program and the detail payloads have none, and the origin scopes them to one competition.
 * `onderdeel_id` is the filter; `section_id`/`section` say which block of that discipline the table
   is; `discipline` is filled when the header prints one (a filtered page's header names only the
-  section). Group the entries by `onderdeel_id` to see the sections of one discipline.
+  section). It is display text only and is **omitted** when the header names a round (`Final`,
+  `Semi-final`, `Heat 2`, …) rather than a discipline — key on `onderdeel_id`, never on the string.
+  Group the entries by `onderdeel_id` to see the sections of one discipline.
 * It costs one upstream page and no row parsing, and it is cached like a results payload
   (`public, max-age=60`, an hour at the edge).
-* A competition that has not opened its startlists yet has no tables at all: that is a `500`
-  `upstream_error` saying so, not an empty list — an empty list would be indistinguishable from a
-  broken scrape.
+* A competition that has not opened its startlists yet has no tables at all: that is a `200` with
+  an empty `tables` list, not an error — nothing published is a normal state of a competition, and
+  a `500` would push clients into retry ladders for it. A broken scrape stays distinguishable: only
+  a page that has the results wrapper (`div.page-content.page-event-startlist` with the matching
+  `data-event_id`) but no table answers empty; a page with neither wrapper nor table is still an
+  error.
 
 `GET /mobile/events/[event_id]/results?[onderdeel_id]` — mobile family, **recommended**
 ---
@@ -287,7 +292,8 @@ discipline instead of one per participant.
   indoor marker.
 * `discipline` is only filled when a section header prints one (an unfiltered page does:
   `U20/U18 Vrouwen · 100 metres`); on a filtered page the headers name sections only, so it is
-  `null`.
+  `null`. A header that names a round (`Final`, `Heat 2`) prints no discipline either, so it stays
+  `null` — display text, never a join key.
 * `status` is one of `finished`, `dnf`, `dns`, `dq`, `no_mark` (an empty mark cell, `NM`, or a mark
   that is not a number are all `no_mark`).
 * Cached as a results payload: `public, max-age=60`, an hour at the edge, with the usual `ETag` /
