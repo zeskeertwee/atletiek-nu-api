@@ -338,7 +338,8 @@ pub struct ResultTable {
     pub discipline: Option<String>,
 }
 
-/// Every result table a competition has, in document order.
+/// Every result table a competition has, in document order. Empty when the competition has
+/// published no startlists or results yet — a normal state, not an error.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResultTables {
     /// The competition the tables belong to, as requested and as `data-event_id` confirms.
@@ -351,12 +352,21 @@ pub struct ResultTables {
 ///
 /// This is how a client learns the ids. The program and the detail payloads do not print
 /// them, they are scoped to one competition, and the only place they appear is this table
-/// markup — `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`. A competition
-/// that has published no startlists yet has no tables, and then there is nothing to list.
+/// markup — `startlist-athlete-list_<event_id>_<section_id>_<onderdeel_id>`.
+///
+/// A competition that has published no startlists or results yet is a normal state, not a
+/// fault: the origin answers the results page shell — the
+/// `div.page-content.page-event-startlist` wrapper with its `data-event_id` — without a
+/// single table, and this parser returns an empty `tables` list for it, exactly like
+/// [`parse`] returns an empty `rows` list for a sheet without rows. Only a page that has
+/// *neither* the wrapper *nor* a table is refused: that is not a results page at all (an
+/// origin error page, a wrong URL), and answering "no tables" for it would hide a real
+/// failure behind a normal-looking empty payload.
 pub fn parse_tables(html: Html, event_id: u32) -> anyhow::Result<ResultTables> {
     let markup = Markup::new();
 
-    if let Some(page) = html.select(&markup.page).next() {
+    let page = html.select(&markup.page).next();
+    if let Some(page) = page {
         verify_event_id(page, event_id)?;
     }
 
@@ -424,11 +434,14 @@ pub fn parse_tables(html: Html, event_id: u32) -> anyhow::Result<ResultTables> {
         }
     }
 
-    if tables.is_empty() {
+    // No tables is an error only when the page is not a results page at all. A results
+    // page without tables is a competition that has published nothing yet, and that is a
+    // normal empty answer — the worker serves it as a cacheable 200, not a 500.
+    if tables.is_empty() && page.is_none() {
         bail!(
-            "no result table found for event_id {}: the page has no \
-             div.startlist-athlete-list, so the competition has published no startlists or \
-             results yet",
+            "no result table found for event_id {}: the page has neither a \
+             div.page-content.page-event-startlist wrapper nor any div.startlist-athlete-list, \
+             so it is not a results page",
             event_id
         );
     }
@@ -926,6 +939,10 @@ mod tests {
         include_str!("../../test-data/event_results_mobile_row_no_mark.html");
     const FIXTURE_ROW_LONG_JUMP: &str =
         include_str!("../../test-data/event_results_mobile_row_long_jump.html");
+    /// `GET ...do=results&event_id=40223` while the competition has published no startlists
+    /// or results yet: the page shell with its `data-event_id`, but no section and no table.
+    const FIXTURE_TABLES_EMPTY: &str =
+        include_str!("../../test-data/event_results_mobile_tables_40223_empty.html");
 
     fn parse_fixture(
         html: &str,
@@ -1014,15 +1031,46 @@ mod tests {
     }
 
     #[test]
-    fn a_competition_without_tables_says_so() {
-        let page = r#"<div class="page-content page-event-startlist" data-event_id="40017"></div>"#;
+    fn a_competition_without_published_tables_lists_an_empty_table_list() {
+        // Vikunja issue #9: "nothing published yet" is a normal state of a competition,
+        // not a server fault — the parser answers an empty list, which the worker serves
+        // as a cacheable 200 instead of a 500 that clients would retry.
+        let tables = parse_tables(Html::parse_fragment(FIXTURE_TABLES_EMPTY), 40223).unwrap();
 
-        let error = parse_tables(Html::parse_fragment(page), 40017)
-            .unwrap_err()
-            .to_string();
+        assert_eq!(tables.event_id, 40223);
+        assert!(tables.tables.is_empty(), "{:?}", tables.tables);
+
+        // The wire shape the route then serves: `{"event_id":40223,"tables":[]}`.
+        let json = serde_json::to_string(&tables).unwrap();
+        assert_eq!(json, r#"{"event_id":40223,"tables":[]}"#);
+
+        // The same shape without the navbar and the "Nothing found" list around it.
+        let bare = r#"<div class="page-content page-event-startlist" data-event_id="40017"></div>"#;
+        let tables = parse_tables(Html::parse_fragment(bare), 40017).unwrap();
+        assert_eq!(tables.event_id, 40017);
+        assert!(tables.tables.is_empty());
+    }
+
+    #[test]
+    fn a_page_that_is_no_results_page_at_all_is_still_refused() {
+        // Neither the page wrapper nor a table means the origin did not answer a results
+        // page (an error page, a wrong URL). That must not be passed off as "this
+        // competition simply has no tables yet".
+        let error = parse_tables(
+            Html::parse_fragment("<html><body><p>Nothing here</p></body></html>"),
+            40223,
+        )
+        .unwrap_err()
+        .to_string();
 
         assert!(
-            error.contains("published no startlists"),
+            error.contains("no result table"),
+            "unexpected error: {}",
+            error
+        );
+        assert!(error.contains("40223"), "unexpected error: {}", error);
+        assert!(
+            error.contains("not a results page"),
             "unexpected error: {}",
             error
         );

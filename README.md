@@ -194,8 +194,9 @@ filters it and the section it belongs to:
 
 The ids appear nowhere else — not in the program, not in the detail payload — and they are scoped to
 one competition, so group by `onderdeel_id` and feed one to the results route below. A competition
-that has not opened its startlists yet has no tables, which is a `500` saying so rather than an empty
-list.
+that has not opened its startlists yet answers `200` with an empty list — `{"event_id": 40223,
+"tables": []}` — because nothing published is a normal state, not a server error; the answer is
+cached like any other results payload. Only a page that is not a results page at all stays an error.
 
 ---
 
