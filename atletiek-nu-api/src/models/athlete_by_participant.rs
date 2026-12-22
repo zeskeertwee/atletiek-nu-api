@@ -14,6 +14,10 @@
 //! The name is in `div.page-athlete-header > h3`, with the navigation bar
 //! (`div.navbar div.title`) as the fallback. `div.item-title` is not a name
 //! source: it belongs to the result rows further down the page.
+//!
+//! The club comes from the `Club` row of the summary block / bio tab (see
+//! [`crate::components::club`]); the `Vereniging` row of the rendered competition
+//! block is the club for that one participation and is deliberately not used.
 
 use std::collections::BTreeSet;
 
@@ -40,6 +44,8 @@ pub struct AthleteByParticipant {
     /// The athlete's display name, or an empty string when the markup carries
     /// no name element at all (the id is still returned in that case).
     pub name: String,
+    /// The athlete's club, or `None` when the page lists no `Club` row.
+    pub club: Option<String>,
 }
 
 pub fn parse(html: Html, deelnemer_id: u32) -> anyhow::Result<AthleteByParticipant> {
@@ -86,11 +92,13 @@ pub fn parse(html: Html, deelnemer_id: u32) -> anyhow::Result<AthleteByParticipa
     };
 
     let name = extract_name(&html, &name_header_sel, &name_navbar_sel);
+    let club = crate::components::club::parse(&html);
 
     Ok(AthleteByParticipant {
         deelnemer_id,
         athlete_id,
         name,
+        club,
     })
 }
 
@@ -147,6 +155,11 @@ mod tests {
         assert_eq!(athlete.athlete_id, 870444);
         // The markup emits a template double space; the parser normalises it.
         assert_eq!(athlete.name, "Nikki Verweij");
+        assert_eq!(athlete.club.as_deref(), Some("Haag Atletiek"));
+
+        // The club is part of the wire payload the routes serialize.
+        let json = serde_json::to_value(&athlete).unwrap();
+        assert_eq!(json["club"], serde_json::json!("Haag Atletiek"));
     }
 
     #[test]
@@ -156,6 +169,7 @@ mod tests {
         assert_eq!(athlete.deelnemer_id, 1750070);
         assert_eq!(athlete.athlete_id, 866138);
         assert_eq!(athlete.name, "Tim van der Bruggen");
+        assert_eq!(athlete.club.as_deref(), Some("Prins Hendrik"));
     }
 
     #[test]
@@ -205,5 +219,7 @@ mod tests {
 
         assert_eq!(athlete.athlete_id, 870444);
         assert_eq!(athlete.name, "Nikki Verweij");
+        // The synthetic fixture carries no profile rows, so there is no club either.
+        assert_eq!(athlete.club, None);
     }
 }

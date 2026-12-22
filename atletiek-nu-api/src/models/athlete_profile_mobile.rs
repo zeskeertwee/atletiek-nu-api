@@ -45,6 +45,8 @@ const SELECTOR_EVENT_NAME: &str = "#event_naam";
 pub struct MobileAthleteProfile {
     pub athlete_id: u32,
     pub name: String,
+    /// The athlete's club, or `null` when the profile page lists no `Club` row.
+    pub club: Option<String>,
     pub personal_bests: Vec<MobilePersonalBest>,
     /// Every participation of this athlete that the profile page lists, newest first.
     pub participations: Vec<MobileParticipation>,
@@ -321,9 +323,9 @@ fn parse_history_tab(tab: &scraper::ElementRef) -> Vec<PerformanceHistoryEntry> 
 
 /// Parse the mobile athlete records page.
 ///
-/// `athlete_id`, `name` and `participations` come from the `do=get` page of the same profile
-/// (see [`parse_name`] and [`parse_participations`]); they are passed in so this parser only
-/// reads the records page.
+/// `athlete_id`, `name`, `club` and `participations` come from the `do=get` page of the same
+/// profile (see [`parse_name`], [`crate::components::club`] and [`parse_participations`]);
+/// they are passed in so this parser only reads the records page.
 ///
 /// The personal-bests block is parsed at the same strictness level as the participation
 /// list: rows whose markup is malformed (e.g. a date that is only a year) are skipped and a
@@ -333,6 +335,7 @@ pub fn parse(
     html: Html,
     athlete_id: u32,
     name: String,
+    club: Option<String>,
     participations: Vec<MobileParticipation>,
 ) -> anyhow::Result<MobileAthleteProfile> {
     let list_sel = Selector::parse("div.list-athlete-results").unwrap();
@@ -419,6 +422,7 @@ pub fn parse(
     Ok(MobileAthleteProfile {
         athlete_id,
         name,
+        club,
         personal_bests,
         participations,
     })
@@ -861,12 +865,14 @@ mod tests {
     fn profile_payload_carries_the_participation_list() {
         let athlete_page = athlete_page();
         let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
         let participations = parse_participations(&athlete_page);
 
         let profile = parse(
             Html::parse_fragment(EMPTY_RECORDS_PAGE),
             870565,
             name,
+            club,
             participations,
         )
         .unwrap();
@@ -878,6 +884,7 @@ mod tests {
 
         let json: Value = serde_json::to_value(&profile).unwrap();
         assert_eq!(json["athlete_id"], json!(870565));
+        assert_eq!(json["club"], json!("Phanos"));
         assert_eq!(json["participations"].as_array().unwrap().len(), 180);
         assert_eq!(json["participations"][0]["kind"], json!("individual"));
         assert_eq!(json["participations"][0]["deelnemer_id"], json!(2789025));
@@ -891,6 +898,7 @@ mod tests {
             Html::parse_fragment(MALFORMED_BESTS_PAGE),
             873878,
             "Some Athlete".to_string(),
+            None,
             Vec::new(),
         )
         .unwrap();
@@ -921,12 +929,14 @@ mod tests {
         // page instead of failing.
         let athlete_page = athlete_page();
         let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
         let participations = parse_participations(&athlete_page);
 
         let profile = parse(
             Html::parse_fragment(MALFORMED_BESTS_PAGE),
             873878,
             name,
+            club,
             participations,
         )
         .unwrap();
@@ -941,18 +951,31 @@ mod tests {
         // route either: the bests default to empty and the participations are returned.
         let athlete_page = athlete_page();
         let name = parse_name(athlete_page.clone()).unwrap();
+        let club = crate::components::club::parse(&athlete_page);
         let participations = parse_participations(&athlete_page);
 
         let profile = parse(
             Html::parse_fragment("<div class=\"page-content\">no results here</div>"),
             873878,
             name,
+            club,
             participations,
         )
         .unwrap();
 
         assert!(profile.personal_bests.is_empty());
         assert_eq!(profile.participations.len(), 180);
+    }
+
+    #[test]
+    fn profile_page_carries_the_athletes_club() {
+        // The fixture carries two club-like values: the athlete-level `Club` rows
+        // ("Phanos", in the summary block and the bio tab) and the `Vereniging` row of the
+        // rendered competition block ("AV Generaal Michaelis"), which is the club for that
+        // one participation. Only the athlete-level club may be reported.
+        let club = crate::components::club::parse(&athlete_page());
+
+        assert_eq!(club.as_deref(), Some("Phanos"));
     }
 
     #[test]

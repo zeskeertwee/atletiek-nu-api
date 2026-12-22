@@ -165,7 +165,7 @@ pub async fn get_athlete_profile(athlete_id: u32) -> anyhow::Result<AthleteProfi
 /// Fetch an athlete's profile using the mobile endpoint (bypasses Cloudflare Turnstile).
 ///
 /// This makes two requests:
-/// 1. `do=get` to retrieve the athlete's name
+/// 1. `do=get` to retrieve the athlete's name, club and participation list
 /// 2. `do=records` to retrieve personal bests and per-event performance history
 ///
 /// The mobile endpoint provides richer data than the web profile, including
@@ -184,6 +184,7 @@ pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<Mobil
     let name_body = send_request(&name_url).await?;
     let athlete_page = Html::parse_fragment(&name_body);
     let name = models::athlete_profile_mobile::parse_name(athlete_page.clone())?;
+    let club = components::club::parse(&athlete_page);
     let participations = models::athlete_profile_mobile::parse_participations(&athlete_page);
 
     // Fetch records (personal bests + history)
@@ -196,6 +197,7 @@ pub async fn get_athlete_profile_mobile(athlete_id: u32) -> anyhow::Result<Mobil
         Html::parse_fragment(&records_body),
         athlete_id,
         name,
+        club,
         participations,
     )
 }
