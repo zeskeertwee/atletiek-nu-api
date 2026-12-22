@@ -1,0 +1,147 @@
+<!--
+  Synthetic fixture, built from verbatim rows of the live records page of athlete 873878
+  (athleteapp.php?page=athlete&do=records&ranglijst_score_koppel_id=873878&language=en_GB),
+  the profile that used to fail the whole route: the origin prints only a year (`1998`)
+  as the date of some old performances, where a well-formed row has `12/09/2015`.
+
+  The PR list below has one well-formed row (100 metres, 15.22, 12/09/2015, Soest) and one
+  year-only row (100 metres, 13.22, `1998`); the history tab repeats both. The parser must
+  skip the year-only rows and still return the well-formed best, its history and the
+  participations that are passed in from the `do=get` page.
+-->
+<div class="list list-athlete-results">
+	<ul>
+		<li class="list-header">
+			<div class="item-content">
+				<div class="item-inner">
+					<div class="onderdeel">Event</div>
+					<div class="item-title">Performance</div>
+					<div class="item-after">
+						<div class="location">Date</div>
+					</div>
+				</div>
+			</div>
+		</li>
+		<li class="">
+			<div href="#" class="item-content">
+				<div class="item-inner item-inner-result">
+					<div class="onderdeel">
+						100 metres
+						<div class="item-footer">
+						</div>
+					</div>
+					<div class="item-title">
+						15.22
+						<div class="item-footer result-footer-details">
+							<span style=''>+0.5 m/s</span>
+						</div>
+					</div>
+					<div class="item-after">
+						<div class="location">
+							12/09/2015
+							<div class="item-footer result-footer-details ellipsis">
+								<img src='https://www.athletics.app/img/country-flags/png100px/nl.png' class='flagicon' /> Soest
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</li>
+		<li class="">
+			<div href="#" class="item-content">
+				<div class="item-inner item-inner-result">
+					<div class="onderdeel">
+						100 metres
+						<div class="item-footer">
+							Missing wind measurement
+						</div>
+					</div>
+					<div class="item-title">
+						13.22
+						<div class="item-footer result-footer-details">
+							<span style='color: darkorange;'>n/a m/s</span>
+						</div>
+					</div>
+					<div class="item-after">
+						<div class="location">
+							1998
+							<div class="item-footer result-footer-details ellipsis">
+								<img src='https://www.athletics.app/img/country-flags/png100px/nl.png' class='flagicon' />
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+		</li>
+	</ul>
+</div>
+<div class="tabs graphTabs">
+	<div id="tab-eventgraph-100" class="tab">
+		<div class="list list-athlete-results">
+			<ul>
+				<li class="list-header">
+					<div class="item-content">
+						<div class="item-inner">
+							<div class="onderdeel">Event</div>
+							<div class="item-title">Performance</div>
+							<div class="item-after">
+								<div class="location">Date</div>
+							</div>
+						</div>
+					</div>
+				</li>
+				<li class="">
+					<div href="#" class="item-content">
+						<div class="item-inner item-inner-result">
+							<div class="onderdeel">
+								100 metres
+								<div class="item-footer">
+								</div>
+							</div>
+							<div class="item-title">
+								15.22
+								<div class="item-footer result-footer-details">
+									<span style=''>+0.5 m/s</span>
+								</div>
+							</div>
+							<div class="item-after">
+								<div class="location">
+									12/09/2015
+									<div class="item-footer result-footer-details ellipsis">
+										<img src='https://www.athletics.app/img/country-flags/png100px/nl.png' class='flagicon' /> Soest
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</li>
+				<li class="">
+					<div href="#" class="item-content">
+						<div class="item-inner item-inner-result">
+							<div class="onderdeel">
+								100 metres
+								<div class="item-footer">
+									Missing wind measurement
+								</div>
+							</div>
+							<div class="item-title">
+								13.22
+								<div class="item-footer result-footer-details">
+									<span style='color: darkorange;'>n/a m/s</span>
+								</div>
+							</div>
+							<div class="item-after">
+								<div class="location">
+									1998
+									<div class="item-footer result-footer-details ellipsis">
+										<img src='https://www.athletics.app/img/country-flags/png100px/nl.png' class='flagicon' />
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+				</li>
+			</ul>
+		</div>
+	</div>
+</div>
