@@ -327,7 +327,14 @@ pub struct Failure {
 ///
 /// * an anti-bot challenge becomes `503 upstream_blocked` with `Retry-After: 300`;
 /// * a Cloudflare `error code: 1102` becomes `500 internal` with `retry_after: 60`;
+/// * a results page that kept arriving with every mark stripped — even after the scraper's
+///   single no-cache refetch — becomes `502 upstream_error`: the payload was degraded
+///   upstream, and serving it would file every athlete as `no_mark`. The 502 (rather than
+///   the generic 500) is what a client can branch on to retry later;
 /// * anything else (scraping/parsing failure) becomes `500 upstream_error`.
+///
+/// Every failure goes out through `error_response`, which carries `Cache-Control: no-store`,
+/// and only 2xx responses are written to `caches.default` — so none of these is ever stored.
 pub fn classify_upstream_error(message: &str) -> Failure {
     if message.contains("anti-bot challenge") {
         Failure {
@@ -343,6 +350,13 @@ pub fn classify_upstream_error(message: &str) -> Failure {
             retry_after: Some(WORKER_LIMIT_RETRY_AFTER_SECS),
             message: "The worker hit a Cloudflare limit (error code: 1102), retry later".to_string(),
         }
+    } else if message.contains(MARKS_STRIPPED_MARKER) {
+        Failure {
+            kind: ErrorKind::UpstreamError,
+            status: 502,
+            retry_after: None,
+            message: format!("Scraping error: {}", message),
+        }
     } else {
         Failure {
             kind: ErrorKind::UpstreamError,
@@ -352,6 +366,13 @@ pub fn classify_upstream_error(message: &str) -> Failure {
         }
     }
 }
+
+/// The marker phrase `atletiek_nu_api::get_event_results_mobile` fails with when the origin
+/// keeps serving a results page with every mark cell stripped, even after its no-cache
+/// refetch. This file is compiled standalone (std only, `rustc --test`) and cannot import
+/// the scraper crate's `MARKS_STRIPPED_MARKER` constant, so the two spellings must stay in
+/// sync.
+const MARKS_STRIPPED_MARKER: &str = "every mark stripped";
 
 /// Escape `value` into `out` as a JSON string body (without the surrounding quotes).
 fn escape_json_into(out: &mut String, value: &str) {
@@ -714,6 +735,34 @@ mod tests {
         // The message survives the round trip through the body serializer.
         assert!(error_body(&parse.message, parse.kind.as_str(), parse.retry_after)
             .contains("Scraping error: performance regex did not match: 0:h,0"));
+    }
+
+    #[test]
+    fn a_results_page_with_every_mark_stripped_is_a_502() {
+        // The message the scraper fails with after its single no-cache refetch came back
+        // stripped too (atletiek_nu_api::MARKS_STRIPPED_MARKER).
+        let stripped = classify_upstream_error(
+            "athletics.app served the results for event_id 40430 with every mark stripped on the first request and on a no-cache refetch: refusing to pass off 777 rows without a single mark as results",
+        );
+        assert_eq!(stripped.kind, ErrorKind::UpstreamError);
+        assert_eq!(stripped.status, 502);
+        assert_eq!(stripped.retry_after, None);
+        assert!(stripped.message.contains("every mark stripped"));
+
+        // Distinguishable from the generic scraping failure, which stays a 500.
+        let parse = classify_upstream_error("performance regex did not match: 0:h,0");
+        assert_eq!(parse.kind, ErrorKind::UpstreamError);
+        assert_eq!(parse.status, 500);
+
+        // A legitimate no-mark payload never produces this message, so a plain parse error
+        // about marks must not be misclassified either.
+        let no_mark = classify_upstream_error("row 12 has no mark");
+        assert_eq!(no_mark.status, 500);
+
+        // The 502 survives the round trip through the body serializer with its kind.
+        let body = error_body(&stripped.message, stripped.kind.as_str(), stripped.retry_after);
+        assert!(body.contains("\"kind\":\"upstream_error\""), "{}", body);
+        assert!(body.contains("every mark stripped"), "{}", body);
     }
 
     #[test]
