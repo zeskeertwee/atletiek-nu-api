@@ -193,10 +193,14 @@ filters it and the section it belongs to:
 ```
 
 The ids appear nowhere else — not in the program, not in the detail payload — and they are scoped to
-one competition, so group by `onderdeel_id` and feed one to the results route below. A competition
-that has not opened its startlists yet answers `200` with an empty list — `{"event_id": 40223,
-"tables": []}` — because nothing published is a normal state, not a server error; the answer is
-cached like any other results payload. Only a page that is not a results page at all stays an error.
+one competition, so group by `onderdeel_id` and feed one to the results route below. `discipline` is
+**display text only**: it is omitted when the header names just the section, or names a *round*
+(`Final`, `Semi-final`, `Heat 2`, …) instead of a discipline — a round says which race the table is,
+not which discipline it belongs to — so never join on that string; `onderdeel_id` is the key. A
+competition that has not opened its startlists yet answers `200` with an empty list —
+`{"event_id": 40223, "tables": []}` — because nothing published is a normal state, not a server
+error; the answer is cached like any other results payload. Only a page that is not a results page
+at all stays an error.
 
 ---
 
@@ -241,7 +245,8 @@ prints no discipline label, so its bare decimals stay `null` — labels also dif
 (`100 metres` vs `Hoogspringen sessie 2`), and a combined event (`Meerkamp`) is never labelled.
 
 `discipline` is filled only when a section header prints one (an unfiltered page does); a filtered
-page's headers name sections only, so it is `null`.
+page's headers name sections only, so it is `null`. A header that names a *round* (`Final`, `Heat 2`)
+prints no discipline either, so it stays `null` as well — the field is display text, never a join key.
 
 `section`/`section_id` name the block a row belongs to (gender × age category), and `onderdeel_id`
 is the id of the table the row came from, so an unfiltered payload is self-describing too. **Places
